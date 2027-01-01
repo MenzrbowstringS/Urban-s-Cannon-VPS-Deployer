@@ -10,7 +10,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPoint, QRect, QTimer, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QTableWidget, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QApplication, QProgressBar, QTableWidget, QLineEdit, QMessageBox
 from deployer import mtu_copy
 from history import History
 from gui import MainWindow
@@ -84,6 +84,40 @@ class Workspace(unittest.TestCase):
                         self.assertEqual(w.stack.currentWidget().horizontalScrollBar().maximum(), 0)
                         self.assert_buttons(w)
             w._toggle_language()
+
+    def test_auth_control_and_session_state(self):
+        w = self.w
+        w._navigate(0)
+        w.auth_combo.group.button(1).click()
+        self.settle()
+        self.assertTrue(w.key_group.isVisible())
+        self.assertFalse(w.connected)
+        self.assertFalse(w.speed_btn.isEnabled())
+        w._toggle_language()
+        self.assertTrue(w.auth_combo.group.button(1).isChecked())
+        w.auth_combo.group.button(0).click()
+        self.settle()
+        self.assertTrue(w.password_group.isVisible())
+        self.assert_buttons(w)
+
+    def test_chart_units_and_missing_parallel(self):
+        w = self.w
+        w._navigate(4)
+        local = dict(ip="203.0.113.5", colo="SJC", mbps=25, parallel=None, transfer=40, first_ms=100)
+        remote = dict(local, mbps=50, parallel=100, first_ms=20)
+        w._sample_site = w._site()
+        w._speed_finished([(local, ""), (remote, "")], "")
+        self.settle()
+        bars = w.results.parentWidget().findChildren(QProgressBar)
+        self.assertEqual(sorted(b.value() for b in bars if b.isVisible() and b.objectName()=="wait"),
+                         [200, 1000])
+        self.assertEqual(sorted(b.value() for b in bars if b.isVisible() and b.objectName()=="throughput"),
+                         [0, 250, 400, 400, 500, 1000])
+        for size in [(1010, 704), (700, 485)]:
+            w.resize(*size)
+            self.settle()
+            self.assert_buttons(w)
+            self.assertEqual(w.stack.currentWidget().horizontalScrollBar().maximum(), 0)
 
     def test_auth_and_recent_host_credentials(self):
         w = self.w

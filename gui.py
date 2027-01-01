@@ -16,11 +16,11 @@ from PySide6.QtWidgets import (
 from deployer import DeployConfig, server_info, measure, deploy_wireguard, mtu_copy
 from server_agent import next_address
 from history import History, default_output, endpoint
-from ui_kit import Combo as QComboBox, Button, WrapRow, Orbit, STYLE, label, layout_box, panel, line, scroll_page, data_table
+from ui_kit import Combo as QComboBox, Button, WrapRow, PageHeader, AuthSwitch, icon, STYLE, label, layout_box, panel, line, scroll_page, data_table
 import i18n
 from i18n import tr, set_lang
 
-APP_VERSION = "1.5"
+APP_VERSION = "1.6"
 
 
 def _reveal_in_file_manager(path: str) -> None:
@@ -103,28 +103,33 @@ class DeployWorker(QThread):
         self.log_signal.emit(msg)
 
 class Navigation(QFrame):
-    """Keyboard-accessible navigation with live SSH state and no painted text."""
+    """Show the most recent SSH check, never the state of the VPN tunnel."""
     def __init__(self, window):
         super().__init__()
         self.setObjectName("rail")
-        box = layout_box(self, 16, 6)
-        box.addSpacing(6)
+        box = layout_box(self, 15, 5)
+        box.addSpacing(12)
         brand = QHBoxLayout()
+        brand.setContentsMargins(5, 0, 4, 0)
+        brand.setSpacing(10)
         logo = QLabel()
-        logo.setPixmap(_rounded_logo(38, 9))
+        logo.setPixmap(_rounded_logo(40, 11))
         brand.addWidget(logo)
-        brand.addSpacing(3)
         wordmark = QVBoxLayout()
-        wordmark.setSpacing(2)
+        wordmark.setSpacing(3)
         wordmark.addWidget(label("Urban’s Cannon", "brand"))
         wordmark.addWidget(label("WIREGUARD   /   " + APP_VERSION, "version"))
         brand.addLayout(wordmark)
         brand.addStretch()
         box.addLayout(brand)
-        box.addSpacing(28)
+        box.addSpacing(24)
         self.group = QButtonGroup(self)
         self.buttons = {}
         for index in (0, 1, 3, 4, 2):
+            if index == 4:
+                box.addSpacing(9)
+                box.addWidget(line())
+                box.addSpacing(9)
             name = window.pages[index]
             glyph = "devices" if name == "device" else name
             button = window.button("nav_" + name, lambda checked=False, n=index: window._navigate(n),
@@ -134,23 +139,26 @@ class Navigation(QFrame):
             self.buttons[index] = button
             box.addWidget(button)
         self.buttons[0].setChecked(True)
-        self.set_max_enabled(0)
-        orbit = Orbit()
-        orbit.setMaximumHeight(154)
         box.addStretch(1)
-        box.addWidget(orbit, 5)
-        box.addStretch(1)
+        self.connection = label("", "connection")
+        self.connection.setContentsMargins(12, 0, 0, 0)
+        box.addWidget(self.connection)
+        box.addSpacing(8)
+        box.addWidget(line())
+        box.addSpacing(4)
         box.addWidget(window.button("guide", window._open_help, "nav", "help"))
         window.lang_btn = Button("", "nav", "language")
         window.lang_btn.clicked.connect(window._toggle_language)
         box.addWidget(window.lang_btn)
-        box.addSpacing(6)
-        self.setMinimumWidth(204)
+        self.setMinimumWidth(211)
+        self.set_max_enabled(0)
 
     def set_max_enabled(self, index):
         self._max_enabled = index
         self.buttons[1].setEnabled(index >= 1)
         self.buttons[1].setToolTip(tr("locked_tip") if index < 1 else "")
+        self.connection.setText("●   SSH   /   " + tr("ssh_ready" if index else "footer_disconnected"))
+        self.connection.setStyleSheet("color:#a4dabe" if index else "color:#a4a6af")
 
 
 class MainWindow(QMainWindow):
@@ -218,7 +226,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Urban’s Cannon  ·  " + APP_VERSION)
         self.setStyleSheet(STYLE)
         self.setMinimumSize(700, 485)
-        self.resize(968, 700)
+        self.resize(1010, 704)
         root = QWidget()
         root.setObjectName("workspace")
         self.setCentralWidget(root)
@@ -230,8 +238,8 @@ class MainWindow(QMainWindow):
         self.sections = []
         for name in self.pages:
             area, box = scroll_page()
-            box.addWidget(self.text("nav_" + name, "title"))
-            box.addWidget(self.text("intro_" + name))
+            box.addWidget(PageHeader(self.text("nav_" + name, "title"),
+                                     self.text("intro_" + name), len(self.sections)))
             self.stack.addWidget(area)
             self.sections.append(box)
         self._build_connection_page()
@@ -246,7 +254,7 @@ class MainWindow(QMainWindow):
         self.status.setTextVisible(False)
         self.status.setFixedHeight(4)
         self.status.hide()
-        self.sections[0].insertWidget(2, self.status)
+        self.sections[0].insertWidget(1, self.status)
         self._retranslate()
         for field in (self.host_input, self.username_input, self.port_input, self.key_input, self.password_input):
             field.textChanged.connect(self._invalidate)
@@ -256,22 +264,33 @@ class MainWindow(QMainWindow):
     def _build_connection_page(self):
         box = self.sections[0]
         card = panel(box)
-        card.addWidget(self.text("access", "heading"))
+        header = QHBoxLayout()
+        badge = QLabel()
+        badge.setPixmap(icon("shield", "#efb682").pixmap(21, 21))
+        header.addWidget(badge)
+        header.setSpacing(9)
+        header.addWidget(self.text("access", "heading"), 1)
+        card.addLayout(header)
         self.host_input = self.bind(QLineEdit(), "placeholder_host", "setPlaceholderText")
         self.port_input = QLineEdit("22")
         self.username_input = QLineEdit("root")
-        self.auth_combo = QComboBox()
-        self.auth_combo.addItems(["", ""])
-        self.auth_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.auth_combo = AuthSwitch()
+        self.bind(self.auth_combo, "method", "setAccessibleName")
+        self.host_input.setObjectName("numeric")
+        self.port_input.setObjectName("numeric")
+        for widget, glyph in ((self.host_input, "language"), (self.username_input, "user")):
+            widget.addAction(icon(glyph), QLineEdit.LeadingPosition)
         card.addWidget(WrapRow(self.field("host", self.host_input), self.field("ssh_port_short", self.port_input),
                                ratios=[3, 1], threshold=380))
         card.addWidget(WrapRow(self.field("login_user", self.username_input),
                                self.field("method", self.auth_combo), threshold=400))
         self.password_input = self.bind(QLineEdit(), "placeholder_password", "setPlaceholderText")
+        self.password_input.addAction(icon("lock"), QLineEdit.LeadingPosition)
         self.password_input.setEchoMode(QLineEdit.Password)
         self.password_input.returnPressed.connect(self._on_connect)
         self.password_group = self.field("password_short", self.password_input)
         self.key_input = self.bind(QLineEdit(), "placeholder_key", "setPlaceholderText")
+        self.key_input.addAction(icon("key"), QLineEdit.LeadingPosition)
         self.key_browse_btn = self.button("browse", self._browse_key)
         self.key_group = self.field("ssh_key", self.key_input, self.key_browse_btn)
         self.key_group.hide()
@@ -279,7 +298,8 @@ class MainWindow(QMainWindow):
         card.addWidget(self.key_group)
         self.auth_combo.currentIndexChanged.connect(self._on_auth_changed)
         card.addWidget(line())
-        self.connect_btn = self.button("connect_action", self._on_connect, "primary")
+        self.connect_btn = self.button("connect_action", self._on_connect, "primary", "arrow")
+        self.connect_btn.setLayoutDirection(Qt.RightToLeft)
         card.addWidget(WrapRow(self.text("privacy"), self.connect_btn, ratios=[1, 0], threshold=430))
         self.status_label = label("", "alert", True)
         box.addWidget(self.status_label)
@@ -316,8 +336,8 @@ class MainWindow(QMainWindow):
     def _build_vpn_page(self):
         box = self.sections[1]
         self.node = label("", "heading", True)
-        self.refresh_btn = self.button("refresh", self._refresh)
-        self.devices_btn = self.button("devices", self._devices)
+        self.refresh_btn = self.button("refresh", self._refresh, glyph="refresh")
+        self.devices_btn = self.button("devices", self._devices, glyph="devices")
         actions = WrapRow(self.devices_btn, self.refresh_btn)
         box.addWidget(WrapRow(self.node, actions, ratios=[1, 0], threshold=460))
         self.health = label("", "alert", True)
@@ -327,20 +347,21 @@ class MainWindow(QMainWindow):
         self.client_name_input = self.bind(QLineEdit(), "name_hint", "setPlaceholderText")
         self.client_name_input.setMaxLength(63)
         self.client_addr_input = QLineEdit()
+        self.client_addr_input.setObjectName("numeric")
         self.auto = self.bind(QCheckBox(), "automatic")
         self.auto.setChecked(True)
         card.addWidget(WrapRow(self.field("device_name", self.client_name_input),
                                self.field("assigned", self.client_addr_input, self.auto),
                                ratios=[4, 5], threshold=500))
         self.output_path_input = QLineEdit()
-        self.out_browse_btn = self.button("browse", self._browse_output)
+        self.out_browse_btn = self.button("browse", self._browse_output, glyph="folder")
         card.addWidget(self.field("storage", self.output_path_input, self.out_browse_btn))
         self.hint = label("", "alert", True)
         card.addWidget(self.hint)
         card.addWidget(line())
-        self.deploy_btn = Button("", "primary")
+        self.deploy_btn = Button("", "primary", "plus")
         self.deploy_btn.clicked.connect(self._on_deploy)
-        self.settings_btn = self.button("open_settings", self._settings)
+        self.settings_btn = self.button("open_settings", self._settings, glyph="settings")
         card.addWidget(WrapRow(self.settings_btn, self.deploy_btn))
         self._build_options()
         self.client_name_input.textChanged.connect(self._update_output_path)
@@ -377,6 +398,7 @@ class MainWindow(QMainWindow):
     def _build_log_page(self):
         box = self.sections[2]
         self.log_summary = label("", "heading", True)
+        self.log_summary.hide()
         box.addWidget(self.log_summary)
         self.log_view = self.bind(QPlainTextEdit(), "log_empty", "setPlaceholderText")
         self.log_view.setObjectName("console")
@@ -451,7 +473,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setMinimumHeight(310)
         card.addWidget(self.tabs)
-        box.addWidget(self.text_once("snap_note"))
+        box.addWidget(self.text("snap_note"))
 
     def _show_history(self, selected=None, speeds=False):
         try:
@@ -500,6 +522,7 @@ class MainWindow(QMainWindow):
         col = layout_box(page, 0, 10)
         col.setContentsMargins(0, 10, 0, 0)
         search = QLineEdit()
+        search.addAction(icon("search"), QLineEdit.LeadingPosition)
         search.setPlaceholderText(tr("search"))
         search.setAccessibleName(tr("search"))
         col.addWidget(search)
@@ -515,7 +538,7 @@ class MainWindow(QMainWindow):
             traffic = (f"{peer.get('rx',0)/1048576:.1f} / {peer.get('tx',0)/1048576:.1f} MiB"
                        if live else "—")
             rows.append((peer["name"] or tr("unnamed"), ", ".join(peer["routes"]), seen, traffic, tr(source)))
-        table = data_table([tr(k) for k in ("device", "address", "seen", "traffic", "state")], rows)
+        table = data_table([tr(k) for k in ("device", "address", "seen", "traffic", "state")], rows, devices=True)
         table.setSortingEnabled(True)
         table.sortItems(0, Qt.AscendingOrder)
 
@@ -569,16 +592,18 @@ class MainWindow(QMainWindow):
         self.mode = QComboBox()
         self.mode.addItems(["", ""])
         self.mode.setCurrentIndex(1)
-        card.addWidget(self.field("test_mode", self.mode))
-        card.addWidget(self.text_once("speed_tip"))
-        self.local_test = self.button("route_test", lambda: self._speed(True), "primary")
+        self.bind(self.mode, "test_mode", "setAccessibleName")
+        card.setSpacing(11)
+        self.local_test = self.button("route_test", lambda: self._speed(True), "primary", "play")
         self.speed_btn = self.button("pair_test", lambda: self._speed(False))
-        card.addWidget(WrapRow(self.local_test, self.speed_btn))
+        card.addWidget(WrapRow(self.mode, self.local_test, self.speed_btn, ratios=[1, 0, 0]))
+        card.addWidget(self.text("speed_tip"))
         self.speed_status = label("", "caption", True)
         card.addWidget(self.speed_status)
         self.results = panel(box)
+        self.results.setSpacing(12)
         tools = panel(box)
-        tools.addWidget(self.text_once("mtu_note"))
+        tools.addWidget(self.text("mtu_note"))
         self.copy_mtu = QComboBox()
         self.copy_mtu.addItems(["1380", "1280", "1420"])
         self.copy_mtu.setAccessibleName("MTU")
@@ -636,14 +661,21 @@ class MainWindow(QMainWindow):
             w.deleteLater()
         add = self.results.addWidget
         if self.result:
-            add(label(self.last_test or tr("scope_local"), "heading", True))
+            def maximum(keys):
+                return max([.001] + [row.get(k) or 0 for row, _ in self.result if row for k in keys])
+            max_speed = maximum(("mbps", "parallel", "transfer"))
+            max_time = maximum(("first_ms",))
+            if self.last_test:
+                add(label(self.last_test, "heading", True))
             for i, (sample, error) in enumerate(self.result):
                 kind = tr("scope_vps" if i else "scope_local")
                 if not sample:
                     add(label(f"{kind} · {tr('failed_sample')} · {error}", "alert", True))
                     continue
                 ip, single, parallel, transfer, wait = self._metrics(sample)
-                add(label(f"{kind}   ·   {ip}   {sample['colo']}", "caption", True))
+                if i:
+                    add(line())
+                add(label(f"{kind}   ·   {ip}   {sample['colo']}", "route", True))
                 values = [("single", single), ("first_ms", wait)]
                 if "parallel" in sample:
                     values[1:1] = [("parallel", parallel), ("transfer", transfer)]
@@ -651,11 +683,22 @@ class MainWindow(QMainWindow):
                 for key, number in values:
                     tile = QWidget()
                     box = layout_box(tile, 0, 3)
-                    box.addWidget(label(tr(key), "caption", True))
+                    is_time = key == "first_ms"
+                    unit = "ms" if is_time else "Mbps"
+                    box.addWidget(label(f"{tr(key)}  /  {unit}", "unit", True))
                     box.addWidget(label(number, "value", True))
+                    bar = QProgressBar()
+                    bar.setObjectName("wait" if is_time else "throughput")
+                    bar.setRange(0, 1000)
+                    bar.setFixedHeight(4)
+                    bar.setTextVisible(False)
+                    bar.setAccessibleName(f"{tr(key)} {number} {unit}")
+                    scale = max_time if is_time else max_speed
+                    bar.setValue(round(1000 * float(number) / scale) if number != "—" else 0)
+                    box.addWidget(bar)
                     tiles.append(tile)
                 add(WrapRow(*tiles, threshold=110 * len(tiles)))
-            add(self.text_once("test_unit"))
+            add(self.text_once("relative"))
             local = self.result[0][0]
             remote = self.result[1][0] if len(self.result) > 1 else None
             if local and remote:
@@ -902,6 +945,7 @@ class MainWindow(QMainWindow):
         if error:
             QMessageBox.warning(self, tr("error"), error)
             self._log(f"{tr('log_error_prefix')}{error}")
+            self.log_summary.show()
             self.log_summary.setText(tr("status_validation_failed"))
             return
         self._log(tr("log_separator"))
@@ -909,6 +953,7 @@ class MainWindow(QMainWindow):
         self._log(tr("log_separator"))
         self._set_buttons_enabled(False)
         self.open_finder_btn.setEnabled(False)
+        self.log_summary.show()
         self.log_summary.setText(tr("status_deploying"))
         self.stepper.set_max_enabled(self.STEP_DEPLOY)
         self._navigate(self.STEP_DEPLOY)
@@ -952,3 +997,4 @@ class MainWindow(QMainWindow):
     def _on_clear_log(self):
         self.log_view.clear()
         self.log_summary.clear()
+        self.log_summary.hide()

@@ -4,8 +4,8 @@
 
 | 平台 Platform | 下载 Download | 版本 Version |
 |:---:|---|---|
-| Windows | [Urbans-Cannon-1.5-Windows-Setup.exe](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.5-win/Urbans-Cannon-1.5-Windows-Setup.exe) | v1.5 |
-| macOS | [Urbans-Cannon-1.5.dmg](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.5-mac/Urbans-Cannon-1.5.dmg) | v1.5 |
+| Windows | [Urbans-Cannon-1.6-Windows-Setup.exe](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.6-win/Urbans-Cannon-1.6-Windows-Setup.exe) | v1.6 |
+| macOS | [Urbans-Cannon-1.6.dmg](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.6-mac/Urbans-Cannon-1.6.dmg) | v1.6 |
 
 ---
 
@@ -13,6 +13,7 @@
 
 | 版本 | 日期 | 更新内容 |
 |---|---|---|
+| v1.6 | 2027-01-01 | 深钛灰与暖铜色界面，分段切换密码与 SSH 私钥，设备地址高亮，双端测速新增对比条。 |
 | v1.5 | 2027-01-01 | 重设计五个工作页面，按钮随文字和窗口调整。增加单连接与四连接对比、首字节后传输速度和本机 MTU 测试副本。 |
 | v1.4 | 2027-01-01 | 按服务器分组的设备快照和配置目录，独立本机测速，双端出口 IP、首字节时间、下载速度与历史对比。 |
 | v1.3 | 2027-01-01 | 设备列表与最近握手，自动查找空闲 IP，重名与路由冲突检查，转发检测，可选测速及 MTU。 |
@@ -22,6 +23,7 @@
 
 | Version | Date | Changes |
 |---|---|---|
+| v1.6 | 2027-01-01 | Titanium and copper workspace, segmented SSH authentication, highlighted peer addresses and side-by-side speed metrics with comparison bars. |
 | v1.5 | 2027-01-01 | Responsive bilingual desktop workspace, one vs. four connections, transfer rate after first byte, and optional MTU test copies. |
 | v1.4 | 2027-01-01 | Per-server inventory and output folders, local-only speed tests, exit IPs, time to first byte and measurement history. |
 | v1.3 | 2027-01-01 | Search devices, find unused addresses, check conflicts and forwarding, compare speeds and select an optional MTU. |
@@ -127,7 +129,7 @@ chmod +x create_dmg.sh
 ./create_dmg.sh
 ```
 
-`.dmg` 文件在 `dist/Urbans-Cannon-1.5.dmg`
+`.dmg` 文件在 `dist/Urbans-Cannon-1.6.dmg`
 
 ### 打包 Windows 版本
 
@@ -148,7 +150,7 @@ build_windows.bat
 iscc installer.iss
 ```
 
-安装包在 `dist\Urbans-Cannon-1.5-Windows-Setup.exe`。
+安装包在 `dist\Urbans-Cannon-1.6-Windows-Setup.exe`。
 
 **GitHub Actions（推荐）：** 推送匹配 `v*-win` 的 tag（如 `v1.0-win`），GitHub Actions 会自动构建并将安装包发布为 Release。
 
@@ -295,7 +297,7 @@ chmod +x create_dmg.sh
 ./create_dmg.sh
 ```
 
-The `.dmg` will be at `dist/Urbans-Cannon-1.5.dmg`
+The `.dmg` will be at `dist/Urbans-Cannon-1.6.dmg`
 
 ### Building for Windows
 
@@ -316,7 +318,7 @@ The `.exe` will be at `dist\Urban's Cannon\Urban's Cannon.exe`.
 iscc installer.iss
 ```
 
-The installer will be at `dist\Urbans-Cannon-1.5-Windows-Setup.exe`.
+The installer will be at `dist\Urbans-Cannon-1.6-Windows-Setup.exe`.
 
 **GitHub Actions (recommended):** Push a tag matching `v*-win` (e.g., `v1.0-win`) to trigger an automated build on GitHub Actions. The installer will be uploaded as a release asset.
 

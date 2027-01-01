@@ -8,15 +8,15 @@ from PySide6.QtGui import QPalette, QColor
 def apply_palette(app):
     palette = QPalette()
     for role, value in (
-        (QPalette.Window, "#f3f6f6"), (QPalette.WindowText, "#172f36"),
-        (QPalette.Base, "#ffffff"), (QPalette.AlternateBase, "#f1f5f5"),
-        (QPalette.Text, "#172f36"), (QPalette.PlaceholderText, "#667d82"),
-        (QPalette.Button, "#ffffff"), (QPalette.ButtonText, "#16373b"),
-        (QPalette.Highlight, "#00786b"), (QPalette.HighlightedText, "#ffffff"),
-        (QPalette.ToolTipBase, "#16373b"), (QPalette.ToolTipText, "#ffffff"),
+        (QPalette.Window, "#191a1d"), (QPalette.WindowText, "#eaeaf0"),
+        (QPalette.Base, "#202125"), (QPalette.AlternateBase, "#28292d"),
+        (QPalette.Text, "#eaeaf0"), (QPalette.PlaceholderText, "#90929c"),
+        (QPalette.Button, "#35363b"), (QPalette.ButtonText, "#eaeaf0"),
+        (QPalette.Highlight, "#dda36f"), (QPalette.HighlightedText, "#171718"),
+        (QPalette.ToolTipBase, "#eaeaf0"), (QPalette.ToolTipText, "#202125"),
     ):
         palette.setColor(role, QColor(value))
-    palette.setColor(QPalette.Disabled, QPalette.Text, QColor("#697c80"))
+    palette.setColor(QPalette.Disabled, QPalette.Text, QColor("#90929c"))
     app.setPalette(palette)
 
 
