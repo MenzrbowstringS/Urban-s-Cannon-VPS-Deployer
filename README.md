@@ -4,8 +4,8 @@
 
 | 平台 Platform | 下载 Download | 版本 Version |
 |:---:|---|---|
-| Windows | [Urbans-Cannon-1.6-Windows-Setup.exe](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.6-win/Urbans-Cannon-1.6-Windows-Setup.exe) | v1.6 |
-| macOS | [Urbans-Cannon-1.6.dmg](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.6-mac/Urbans-Cannon-1.6.dmg) | v1.6 |
+| Windows | [Urbans-Cannon-1.7-Windows-Setup.exe](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.7-win/Urbans-Cannon-1.7-Windows-Setup.exe) | v1.7 |
+| macOS | [Urbans-Cannon-1.7.dmg](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.7-mac/Urbans-Cannon-1.7.dmg) | v1.7 |
 
 ---
 
@@ -13,6 +13,7 @@
 
 | 版本 | 日期 | 更新内容 |
 |---|---|---|
+| v1.7 | 2027-01-01 | Shadowrocket 导入、启动画面、常用 SSH 用户名、部署前后检查与独立转发修复。 |
 | v1.6 | 2027-01-01 | 深钛灰与暖铜色界面，分段切换密码与 SSH 私钥，设备地址高亮，双端测速新增对比条。 |
 | v1.5 | 2027-01-01 | 重设计五个工作页面，按钮随文字和窗口调整。增加单连接与四连接对比、首字节后传输速度和本机 MTU 测试副本。 |
 | v1.4 | 2027-01-01 | 按服务器分组的设备快照和配置目录，独立本机测速，双端出口 IP、首字节时间、下载速度与历史对比。 |
@@ -23,6 +24,7 @@
 
 | Version | Date | Changes |
 |---|---|---|
+| v1.7 | 2027-01-01 | Shadowrocket transfer, startup view, SSH username presets, deployment checks and independent forwarding repair. |
 | v1.6 | 2027-01-01 | Titanium and copper workspace, segmented SSH authentication, highlighted peer addresses and side-by-side speed metrics with comparison bars. |
 | v1.5 | 2027-01-01 | Responsive bilingual desktop workspace, one vs. four connections, transfer rate after first byte, and optional MTU test copies. |
 | v1.4 | 2027-01-01 | Per-server inventory and output folders, local-only speed tests, exit IPs, time to first byte and measurement history. |
@@ -43,12 +45,20 @@
 
 「网络测速」中的「测试本机」无需登录。连接后「双端对比」分别显示本机与 VPS 的 Cloudflare 出口 IP、下载 Mbps、首字节耗时。先后在 VPN 开关两种状态下测试可比较线路。出口地址由单独的 HTTPS 请求测得，分流规则可能影响结果。
 
+### Shadowrocket 与连接检查
+
+- 在「服务器连接」页选择「导入 Shadowrocket」打开已有客户端文件。新设备部署成功后也可以从日志页直接导入。参考 [Shadowrocket 社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki) 的 WireGuard 添加方式，复制后打开 Shadowrocket 确认添加，或在其首页点击粘贴。手机可尝试扫描临时 WireGuard 二维码，支持情况取决于客户端版本。使用独立的设备配置，不要把同一份配置用于多台设备。
+- 本软件不上传配置。二维码或剪贴板包含私钥。避免屏幕共享、剪贴板同步和历史记录。二维码约 60 秒后关闭，剪贴板文本未变时会在约 60 秒后或正常退出时尝试清除。系统和第三方副本无法撤回。
+- 服务器需为 Ubuntu 或 Debian，使用 systemd、Python 3.9+、iproute2 和 root 或免密 sudo。首次部署使用 apt。用户名可以自填或选择。参考[腾讯云账户文档](https://cloud.tencent.com/document/product/1207/44578)和 [AWS 镜像账户文档](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/TroubleshootingInstancesConnecting.html)。仅记录成功使用的 root、ubuntu、debian、admin 预设，按主机和 SSH 端口区分。不会自动重试其他账户。
+- 连接和刷新时只读检查出口网卡、转发、标准 NAT/FORWARD 规则及开机自启。自定义防火墙未命中标准规则时请人工确认。部署后核对新设备公钥、地址和转发状态。云端 UDP 放行、真实客户端握手和上网需要另外确认。
+- 确认持久化后会启用系统级 IPv4 转发，创建 /etc/sysctl.d/99-zz-urbans-cannon.conf，并在备份 /etc/sysctl.conf 后将其中明确关闭 ip_forward 或 conf.all.forwarding 的行修正为 1。不会重载所有 sysctl。请先核对主机路由和防火墙策略。其他启动脚本或优先级更高的配置可能覆盖设置。持久化修复独立于添加设备，后者失败时已生效的修复仍保留。
+
 ### 添加手机或其他设备
 
 1. 连接后打开「设备列表」，可按名称或 IP 搜索，查看最近一次握手和累计流量。「刷新」会重新读取服务器。旧配置没有名称注释时显示「未命名」。最近握手不代表持续在线。
 2. 输入唯一名称，例如 `iphone`。保持「自动分配」开启即可。软件合并 wg0 运行状态和配置文件中的地址，跳过服务器、离线设备和已分配路由。手动指定时须填写空闲的 `/32` 地址。
 3. 点击「添加设备」。提交时会加锁并重新检查。已有设备无需重新导入。原文件会保留，同名新文件自动加编号。添加失败时先刷新再重试。
-4. 遇到断流时先看 IPv4 转发提示。已有服务器仅在部署时按需开启当前转发，不会全量重载 sysctl。若重启后再次关闭，请检查系统持久化配置。新服务器在 wg0 启动时开启转发。
+4. 遇到断流时先看 IPv4 转发提示。部署会按需开启当前转发，可勾选持久化。旧服务器可以单独点击「修复转发」。新服务器在 wg0 启动时开启转发。
 5. 「网络测速」经确认后从 Cloudflare 下载，快速测速每端 5 MB，详细测速每端 10 MB。本机使用当前网络，可对照 VPN 开关前后的结果。短测包含建连时间，结果受线路、时段及缓存影响。若只有大包传输停滞，可在「网络设置」尝试 1380 或 1280 的 MTU，默认由客户端决定，仅影响新文件。
 
 ### 判断慢在哪里
@@ -129,7 +139,7 @@ chmod +x create_dmg.sh
 ./create_dmg.sh
 ```
 
-`.dmg` 文件在 `dist/Urbans-Cannon-1.6.dmg`
+`.dmg` 文件在 `dist/Urbans-Cannon-1.7.dmg`
 
 ### 打包 Windows 版本
 
@@ -150,20 +160,20 @@ build_windows.bat
 iscc installer.iss
 ```
 
-安装包在 `dist\Urbans-Cannon-1.6-Windows-Setup.exe`。
+安装包在 `dist\Urbans-Cannon-1.7-Windows-Setup.exe`。
 
 **GitHub Actions（推荐）：** 推送匹配 `v*-win` 的 tag（如 `v1.0-win`），GitHub Actions 会自动构建并将安装包发布为 Release。
 
 ### 使用步骤
 
 1. **打开应用** — 双击 `Urban's Cannon` 或运行 `python main.py`。
-2. **填写 VPS 信息：** 主机 IP（如 `1.2.3.4`）、SSH 端口（通常是 `22`）、SSH 用户名（通常是 `root`）、认证方式（密码或 SSH 私钥）。
+2. **填写 VPS 信息：** 主机 IP（如 `1.2.3.4`）、SSH 端口（通常是 `22`）、SSH 用户名（以云镜像为准）、认证方式（密码或 SSH 私钥）。
 3. **点击「连接」** — 先测试 SSH 连接，不会修改任何东西。
 4. **填写设备名称**，默认自动选择空闲地址。
 5. **点击「部署 VPN」或「添加设备」** — 自动连接 VPS、安装 WireGuard、配置服务器、在桌面生成客户端配置。
 6. **找到配置文件** — 默认保存在桌面 `Urban-Cannon/<服务器>_<SSH端口>/`，文件名为 `<客户端名称>-wireguard.conf`。
 7. **导入 WireGuard** — 打开 WireGuard 应用 → 点击「从文件导入隧道…」→ 选择 `.conf` 文件 → 点击「激活」。
-8. **完成！** 你现在已通过私人 VPN 上网。
+8. **验证** 连接后打开网页并查看设备最近握手。
 
 ### 故障排查
 
@@ -218,7 +228,15 @@ Open **My servers** to switch hosts. Local storage keeps the latest snapshot and
 
 Connect, open **Devices** and search by name or IP. **Refresh** reloads the snapshot. The last handshake is a timestamp, not continuous presence. Legacy peers without a name comment appear as unnamed. Enter a unique name, keep **Auto** enabled and click **Add device**. Offline peers and routed IPv4 ranges stay reserved. The server rechecks under a lock. Existing config files are preserved. Refresh after interrupted deployments.
 
-Adding a device checks IPv4 forwarding and restores it at runtime when disabled. New servers also enable it when wg0 starts. Existing installations with conflicting boot settings may need a separate persistent fix. **Speed test** requests confirmation before downloading 5 MB per endpoint in quick mode or 10 MB in detailed mode from Cloudflare. Compare the current route with and without a VPN. Short samples include setup time. For stalled large transfers, **Settings** offers optional MTUs of 1380 or 1280 on new profiles.
+Adding a device checks IPv4 forwarding and restores it at runtime when disabled. New servers also enable it when wg0 starts. Select persistent forwarding during deployment or use Repair forwarding on an existing installation. **Speed test** requests confirmation before downloading 5 MB per endpoint in quick mode or 10 MB in detailed mode from Cloudflare. Compare the current route with and without a VPN. Short samples include setup time. For stalled large transfers, **Settings** offers optional MTUs of 1380 or 1280 on new profiles.
+
+### Shadowrocket and diagnostics
+
+Choose **Import into Shadowrocket** on Connection or after a successful deployment. Copy a single client profile and confirm Add in Shadowrocket. If necessary, use Paste on its home page. WireGuard QR support depends on the client. The QR contains a private key and closes after about a minute. Unchanged clipboard text is cleared after about a minute or on normal exit. Copies in history or on other devices cannot be recalled.
+
+Ubuntu and Debian require systemd, Python 3.9+, iproute2 and root or passwordless sudo. Choose the cloud image username or type your own. Only successful standard presets are remembered for that host and port. Inspection checks egress, forwarding, standard NAT and FORWARD rules, and service startup. Check the cloud UDP rule and actual client handshake separately.
+
+After confirmation, persistent repair enables system-wide IPv4 forwarding, creates /etc/sysctl.d/99-zz-urbans-cannon.conf and backs up /etc/sysctl.conf before changing explicit ip_forward or conf.all.forwarding zeros there. Check the routing policy first. Other startup scripts can override these settings. This change is independent of adding peers and remains in place if that later step fails.
 
 ### Interpreting results
 
@@ -297,7 +315,7 @@ chmod +x create_dmg.sh
 ./create_dmg.sh
 ```
 
-The `.dmg` will be at `dist/Urbans-Cannon-1.6.dmg`
+The `.dmg` will be at `dist/Urbans-Cannon-1.7.dmg`
 
 ### Building for Windows
 
@@ -318,20 +336,20 @@ The `.exe` will be at `dist\Urban's Cannon\Urban's Cannon.exe`.
 iscc installer.iss
 ```
 
-The installer will be at `dist\Urbans-Cannon-1.6-Windows-Setup.exe`.
+The installer will be at `dist\Urbans-Cannon-1.7-Windows-Setup.exe`.
 
 **GitHub Actions (recommended):** Push a tag matching `v*-win` (e.g., `v1.0-win`) to trigger an automated build on GitHub Actions. The installer will be uploaded as a release asset.
 
 ### How to Use — Step by Step
 
 1. **Open the app** — Double-click `Urban's Cannon` or run `python main.py`.
-2. **Enter your VPS details:** VPS Host / IP (e.g., `1.2.3.4`), SSH Port (usually `22`), SSH Username (usually `root`), Authentication Method (Password or SSH Private Key).
+2. **Enter your VPS details:** VPS Host / IP (e.g., `1.2.3.4`), SSH Port (usually `22`), SSH username from your image, Authentication Method (Password or SSH Private Key).
 3. **Click "Connect"** — Tests the SSH connection before making any changes.
 4. **Enter a unique device name** and leave automatic IP selection enabled.
 5. **Click "Deploy VPN" or "Add device"** — Automatically connects to your VPS, installs WireGuard, configures the server, and generates your client config on the Desktop.
 6. **Find the `.conf` file** — Saved under `Desktop/Urban-Cannon/<host>_<ssh-port>/` as `<client-name>-wireguard.conf`.
 7. **Import into WireGuard app** — Open WireGuard → "Import tunnel(s) from file..." → Select `.conf` → "Activate".
-8. **Done!** You're now connected through your private VPN.
+8. **Verify** that a website loads and the device shows a recent handshake.
 
 ### Troubleshooting
 

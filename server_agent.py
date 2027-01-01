@@ -163,16 +163,132 @@ def plan(info, request):
     return addr
 
 
-def write_private(path, text):
+def write_private(path, text, metadata=None):
     fd, temp = tempfile.mkstemp(dir=path.parent)
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            if metadata:
+                os.fchown(fd, metadata.st_uid, metadata.st_gid)
+                os.fchmod(fd, metadata.st_mode & 0o777)
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
         os.replace(temp, path)
     finally:
         Path(temp).unlink(missing_ok=True)
+
+
+SYSCTL = Path("/etc/sysctl.conf")
+DROPIN = Path("/etc/sysctl.d/99-zz-urbans-cannon.conf")
+MANAGED = "# Urban's Cannon IPv4 forwarding\nnet.ipv4.ip_forward = 1\n"
+SETTING = re.compile(r"^([ \t]*-?net[./]ipv4[./](?:ip_forward|conf[./]all[./]forwarding)[ \t]*=[ \t]*)([01])([ \t]*(?:[#;].*)?)$", re.M)
+
+
+def system_info():
+    release = Path("/etc/os-release").read_text()
+    fields = dict(re.findall(r'^([A-Z_]+)=(.*)$', release, re.M))
+    distro = fields.get("ID", "").strip("\"'")
+    version = fields.get("VERSION_ID", "").strip("\"'")
+    if distro not in ("ubuntu", "debian"):
+        raise ValueError(f"Unsupported OS ({distro[:32]}). Use Ubuntu or Debian. Changing SSH users will not change the OS.")
+    if sys.version_info < (3, 9):
+        raise ValueError("Python 3.9+ required on the server.")
+    if not Path("/run/systemd/system").is_dir():
+        raise ValueError("systemd is required. Check the VM image or container privileges.")
+    return distro.capitalize() + " " + version[:16]
+
+
+def conflicts():
+    paths = {}
+    for folder in ("/usr/lib/sysctl.d", "/lib/sysctl.d", "/usr/local/lib/sysctl.d",
+                   "/run/sysctl.d", str(DROPIN.parent)):
+        for path in Path(folder).glob("*.conf"):
+            paths[path.name] = path
+    sources = []
+    for path in [paths[k] for k in sorted(paths)] + [SYSCTL]:
+        if not path.is_file():
+            continue
+        text = path.read_text(errors="replace")
+        if any(m[2] == "0" for m in SETTING.finditer(text)):
+            sources.append(str(path))
+    return sources
+
+
+def persist_forwarding():
+    """Only own our drop-in. Back up the legacy file before fixing explicit zeros."""
+    if DROPIN.is_symlink() or (DROPIN.exists() and DROPIN.read_text() != MANAGED):
+        raise ValueError("Conflicting sysctl drop-in. Review " + str(DROPIN))
+    before = SYSCTL.read_bytes() if SYSCTL.is_file() else b""
+    old = before.decode("utf-8", "surrogateescape")
+    new = SETTING.sub(lambda m: m[1] + "1" + m[3], old)
+    backup = ""
+    if new != old:
+        if SYSCTL.is_symlink() or SYSCTL.stat().st_nlink != 1 or SYSCTL.stat().st_uid != os.geteuid():
+            raise ValueError("Review linked or externally managed /etc/sysctl.conf first.")
+        backup = str(SYSCTL) + ".urban-backup-" + str(time.time_ns())
+        write_private(Path(backup), old)
+    created = not DROPIN.exists()
+    if created:
+        write_private(DROPIN, MANAGED)
+    try:
+        if backup:
+            if SYSCTL.read_bytes() != before:
+                raise RuntimeError("sysctl.conf changed during repair.")
+            write_private(SYSCTL, new, metadata=SYSCTL.stat())
+        if FORWARD.read_text().strip() != "1":
+            run("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
+        if FORWARD.read_text().strip() != "1":
+            raise RuntimeError("IPv4 forwarding is still disabled. Check VM permissions.")
+    except Exception:
+        if backup and SYSCTL.read_text(errors="surrogateescape") == new:
+            write_private(SYSCTL, old, metadata=SYSCTL.stat())
+        if created and DROPIN.is_file() and DROPIN.read_text() == MANAGED:
+            DROPIN.unlink()
+        raise
+    return backup
+
+
+def network_report(info):
+    info["os"] = system_info()
+    info["conflicts"] = conflicts()
+    info["managed"] = DROPIN.is_file() and not DROPIN.is_symlink() and DROPIN.read_text() == MANAGED
+    info["egress"] = ""
+    try:
+        route = run("ip", "-4", "route", "get", "1.1.1.1").split()
+        iface = route[route.index("dev") + 1]
+        if re.fullmatch(r"[\w.:-]+", iface) and iface not in ("lo", "wg0"):
+            info["egress"] = iface
+    except (ValueError, IndexError, OSError, RuntimeError, subprocess.TimeoutExpired):
+        pass
+    if not info["egress"]:
+        info["blocked"] = info["blocked"] or "No usable IPv4 egress. Check iproute2 and the default route."
+    if info["live"]:
+        # Only report exact matches. Other policies or nftables may be equally valid.
+        def matches(*args):
+            try:
+                run(*args, timeout=5)
+                return True
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                return False
+        info["autostart"] = matches("systemctl", "is-enabled", "--quiet", UNIT)
+        info["nat"] = matches("iptables", "-t", "nat", "-C", "POSTROUTING", "-s",
+                              str(ipaddress.ip_interface(info["server"]).network),
+                              "-o", info["egress"], "-j", "MASQUERADE")
+        info["forward_rules"] = all(matches("iptables", "-C", "FORWARD", flag, "wg0",
+                                             "-j", "ACCEPT") for flag in ("-i", "-o"))
+    return info
+
+
+def repair(req):
+    import fcntl
+    with open(LOCK, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        info = network_report(inspect())
+        if (not info["existing"] or info["blocked"] or info["server"] != req["server"]
+                or info["port"] != req["port"]):
+            raise ValueError("Server changed or unavailable. Refresh first.")
+        backup = persist_forwarding()
+        emit(info=network_report(inspect()), backup=backup)
 
 
 def first_config(request):
@@ -202,6 +318,8 @@ def deploy(req):
     with open(LOCK, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         info = inspect()
+        if req.get("preflight"):
+            network_report(info)
         addr = plan(info, req)
         pub = req["public"]
         if len(base64.b64decode(pub, validate=True)) != 32:
@@ -224,6 +342,10 @@ def deploy(req):
         if not select.select([sys.stdin], [], [], 30)[0] or sys.stdin.readline().strip() != "commit":
             return
         latest = inspect()
+        if req.get("preflight"):
+            network_report(latest)
+            if latest["egress"] != info["egress"]:
+                raise RuntimeError("Egress changed. Refresh before deploying.")
         if (latest["existing"] != existing or plan(latest, req) != addr
                 or (existing and CONF.read_text() != old)):
             raise ValueError("Configuration changed during deployment. Refresh and retry.")
@@ -231,7 +353,10 @@ def deploy(req):
         if existing:
             backup = str(CONF) + ".backup-" + str(time.time_ns())
             write_private(Path(backup), old)
-        if not latest["forwarding"]:
+        sysctl_backup = ""
+        if req.get("persist"):
+            sysctl_backup = persist_forwarding()
+        elif not latest["forwarding"]:
             run("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
         if FORWARD.read_text().strip() != "1":
             raise RuntimeError("IPv4 forwarding is disabled.")
@@ -248,7 +373,15 @@ def deploy(req):
                 # Keep failed startup material for diagnosis outside wg0.conf.
                 CONF.rename(str(CONF) + ".failed-" + str(time.time_ns()))
             raise
-        emit(done=True, backup=backup, forwarding_restored=not latest["forwarding"])
+        report = None
+        if req.get("preflight"):
+            report = network_report(inspect())
+            active = run("wg", "show", "wg0", "allowed-ips").splitlines()
+            if (report["blocked"] or not report["forwarding"] or not any(
+                    row.split() == [pub, addr] for row in active)):
+                raise RuntimeError("Post-check failed. Keep the profile and refresh the device list before retrying.")
+        emit(done=True, backup=backup, forwarding_restored=not latest["forwarding"],
+             sysctl_backup=sysctl_backup, report=report)
 
 
 def main():
@@ -256,11 +389,12 @@ def main():
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
     if os.geteuid() != 0:
         raise PermissionError("Root or passwordless sudo required.")
-    if not re.search(r'^ID=["\x27]?(ubuntu|debian)["\x27]?$', Path("/etc/os-release").read_text(), re.M):
-        raise ValueError("Only Debian and Ubuntu are supported.")
+    system_info()
     request = json.loads(sys.stdin.readline())
     if request["action"] == "inspect":
-        emit(info=inspect())
+        emit(info=network_report(inspect()))
+    elif request["action"] == "repair":
+        repair(request)
     elif request["action"] == "deploy":
         deploy(request)
     elif request["action"] == "speed":
@@ -272,7 +406,7 @@ def main():
 def download_speed(detailed=False):
     """Opt-in, fixed-size HTTPS sample. Never send SSH data or server config."""
     import urllib.request
-    headers = {"User-Agent": "UrbanCannon/1.5", "Cache-Control": "no-cache"}
+    headers = {"User-Agent": "UrbanCannon/1.7", "Cache-Control": "no-cache"}
     base = "https://speed.cloudflare.com/"
     ip = colo = ""
     try:

@@ -36,6 +36,7 @@ class History:
             CREATE TABLE IF NOT EXISTS servers (
                 site TEXT PRIMARY KEY, updated TEXT, address TEXT, port INTEGER, peers TEXT
             );
+            CREATE TABLE IF NOT EXISTS logins (site TEXT PRIMARY KEY, preset TEXT);
             CREATE TABLE IF NOT EXISTS samples (
                 id INTEGER PRIMARY KEY, site TEXT, recorded TEXT, data TEXT
             );
@@ -53,6 +54,17 @@ class History:
         rows = self.db.execute("SELECT * FROM servers ORDER BY updated DESC, rowid DESC")
         return [dict(site=site, updated=stamp, server=addr, port=port, peers=json.loads(data))
                 for site, stamp, addr, port, data in rows]
+
+    def remember_preset(self, site, username):
+        # Store only well-known image defaults, never custom user names.
+        with self.db:
+            self.db.execute("DELETE FROM logins WHERE site=?", (site,))
+            if username in ("root", "ubuntu", "debian", "admin"):
+                self.db.execute("INSERT INTO logins VALUES (?, ?)", (site, username))
+
+    def preset(self, site):
+        row = self.db.execute("SELECT preset FROM logins WHERE site=?", (site,)).fetchone()
+        return row[0] if row else ""
 
     def add_sample(self, site, results):
         # Never persist raw exceptions, credentials or HTTP bodies.
@@ -72,3 +84,4 @@ class History:
         with self.db:
             self.db.execute("DELETE FROM samples WHERE site=?", (site,))
             self.db.execute("DELETE FROM servers WHERE site=?", (site,))
+            self.db.execute("DELETE FROM logins WHERE site=?", (site,))

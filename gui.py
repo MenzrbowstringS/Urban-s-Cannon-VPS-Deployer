@@ -13,14 +13,14 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QStackedWidget, QVBoxLayout, QWidget, QDialog, QTextBrowser, QTabWidget,
     QCheckBox, QMessageBox, QSizePolicy, QProgressBar, QScrollArea, QButtonGroup,
 )
-from deployer import DeployConfig, server_info, measure, deploy_wireguard, mtu_copy
+from deployer import DeployConfig, server_info, repair_forwarding, measure, deploy_wireguard, mtu_copy
 from server_agent import next_address
 from history import History, default_output, endpoint
 from ui_kit import Combo as QComboBox, Button, WrapRow, PageHeader, AuthSwitch, icon, STYLE, label, layout_box, panel, line, scroll_page, data_table
 import i18n
 from i18n import tr, set_lang
 
-APP_VERSION = "1.6"
+APP_VERSION = "1.7"
 
 
 def _reveal_in_file_manager(path: str) -> None:
@@ -273,7 +273,12 @@ class MainWindow(QMainWindow):
         card.addLayout(header)
         self.host_input = self.bind(QLineEdit(), "placeholder_host", "setPlaceholderText")
         self.port_input = QLineEdit("22")
-        self.username_input = QLineEdit("root")
+        self.account = QComboBox()
+        self.account.setEditable(True)
+        self.account.setInsertPolicy(QComboBox.NoInsert)
+        self.account.addItems(["root", "ubuntu", "debian", "admin"])
+        self.username_input = self.account.lineEdit()
+        self.bind(self.account, "account_tip", "setToolTip")
         self.auth_combo = AuthSwitch()
         self.bind(self.auth_combo, "method", "setAccessibleName")
         self.host_input.setObjectName("numeric")
@@ -282,7 +287,7 @@ class MainWindow(QMainWindow):
             widget.addAction(icon(glyph), QLineEdit.LeadingPosition)
         card.addWidget(WrapRow(self.field("host", self.host_input), self.field("ssh_port_short", self.port_input),
                                ratios=[3, 1], threshold=380))
-        card.addWidget(WrapRow(self.field("login_user", self.username_input),
+        card.addWidget(WrapRow(self.field("login_user", self.account),
                                self.field("method", self.auth_combo), threshold=400))
         self.password_input = self.bind(QLineEdit(), "placeholder_password", "setPlaceholderText")
         self.password_input.addAction(icon("lock"), QLineEdit.LeadingPosition)
@@ -313,6 +318,23 @@ class MainWindow(QMainWindow):
         recent.addWidget(WrapRow(self.recent, self.button("reuse", self._reuse), ratios=[1, 0], threshold=400))
         box.addWidget(self.recent_panel)
         self._recent_servers()
+        box.addWidget(WrapRow(self.text("sr_help"), self.button("sr_open", self._choose_transfer),
+                              ratios=[1, 0], threshold=480))
+
+    def _choose_transfer(self):
+        path, _ = QFileDialog.getOpenFileName(self, tr("sr_file"), str(Path.home() / "Desktop"), tr("dlg_wg_conf"))
+        if path:
+            self._transfer(path)
+
+    def _transfer(self, path):
+        from shadowrocket import Transfer
+        try:
+            dialog = Transfer(self, path)
+        except (ValueError, OSError):
+            QMessageBox.warning(self, "Shadowrocket", tr("sr_invalid"))
+            return
+        dialog.exec()
+        dialog.deleteLater()
 
     def _recent_servers(self):
         self.recent.clear()
@@ -330,6 +352,10 @@ class MainWindow(QMainWindow):
             self.key_input.clear()
             self.host_input.setText(host.strip("[]"))
             self.port_input.setText(port)
+            try:
+                self.username_input.setText(self.history.preset(self._site()) or "root")
+            except sqlite3.Error:
+                self._log(tr("storage_error"))
             self._invalidate()
             (self.key_input if self.auth_combo.currentIndex() else self.password_input).setFocus()
 
@@ -341,7 +367,10 @@ class MainWindow(QMainWindow):
         actions = WrapRow(self.devices_btn, self.refresh_btn)
         box.addWidget(WrapRow(self.node, actions, ratios=[1, 0], threshold=460))
         self.health = label("", "alert", True)
-        box.addWidget(self.health)
+        self.repair_btn = self.button("fix_forward", self._repair, glyph="settings")
+        box.addWidget(WrapRow(self.health, self.repair_btn, ratios=[1, 0], threshold=430))
+        self.diagnostics = label("", "caption", True)
+        box.addWidget(self.diagnostics)
         card = panel(box)
         card.addWidget(self.text("new_profile", "heading"))
         self.client_name_input = self.bind(QLineEdit(), "name_hint", "setPlaceholderText")
@@ -358,6 +387,10 @@ class MainWindow(QMainWindow):
         card.addWidget(self.field("storage", self.output_path_input, self.out_browse_btn))
         self.hint = label("", "alert", True)
         card.addWidget(self.hint)
+        self.persist = self.bind(QCheckBox(), "persist")
+        self.persist.setChecked(True)
+        self.bind(self.persist, "fix_confirm", "setToolTip")
+        card.addWidget(self.persist)
         card.addWidget(line())
         self.deploy_btn = Button("", "primary", "plus")
         self.deploy_btn.clicked.connect(self._on_deploy)
@@ -379,6 +412,7 @@ class MainWindow(QMainWindow):
         self.options_hint = label("", "caption", True)
         box.addWidget(self.options_hint)
         self.wg_port_input = QLineEdit("51820")
+        self.wg_port_input.editingFinished.connect(self._device_labels)
         self.server_addr_input = QLineEdit("10.8.0.1/24")
         self.subnet_input = QLineEdit("10.8.0.0/24")
         self.dns_input = QLineEdit("1.1.1.1, 8.8.8.8")
@@ -406,8 +440,11 @@ class MainWindow(QMainWindow):
         self.log_view.setMinimumHeight(290)
         self.log_view.setMaximumBlockCount(2000)
         box.addWidget(self.log_view)
-        self.open_finder_btn = self.button("show_finder", self._on_open_finder, "primary")
+        self.open_finder_btn = self.button("show_finder", self._on_open_finder)
         self.open_finder_btn.setEnabled(False)
+        self.transfer_btn = self.button("sr_open", lambda: self._transfer(self._last_output_path), "primary")
+        self.transfer_btn.setEnabled(False)
+        box.addWidget(self.transfer_btn)
         box.addWidget(WrapRow(self.button("clear_log", self._on_clear_log), self.open_finder_btn))
 
     def _settings(self):
@@ -819,8 +856,25 @@ class MainWindow(QMainWindow):
         self.deploy_btn.setText(tr("new_device" if existing else "deploy_vpn"))
         self.options_hint.setText(tr("read_only" if existing else "network_edit"))
         warning = self.info["blocked"] or ("" if self.info["forwarding"] else tr("forward_off"))
-        self.health.setText(warning)
-        self.health.setVisible(bool(warning))
+        notes = []
+        if self.info.get("os"):
+            notes.append(tr("network_status").format(self.info["os"], self.info["egress"] or "—",
+                                                      tr("on_state" if self.info["forwarding"] else "off_state")))
+        notes.append(tr("port_note").format(self.wg_port_input.text()))
+        if self.info.get("conflicts"):
+            notes.append(tr("conflict_note") + " · " + ", ".join(self.info["conflicts"]))
+        if self.info.get("nat") is False or self.info.get("forward_rules") is False:
+            notes.append(tr("rules_note"))
+        if self.info.get("autostart") is False:
+            notes.append(tr("start_note"))
+        self.health.setText(warning or tr("health_title"))
+        self.health.setObjectName("alert" if warning else "heading")
+        self.health.style().unpolish(self.health)
+        self.health.style().polish(self.health)
+        self.diagnostics.setText("\n".join(notes))
+        self.repair_btn.setVisible(existing and not self.info["blocked"])
+        self.repair_btn.setEnabled(self.connected and not self.busy)
+        self.persist.setVisible(not self.info.get("managed", False) or bool(self.info.get("conflicts")))
         self._preview()
 
     def _open_help(self):
@@ -854,11 +908,11 @@ class MainWindow(QMainWindow):
         self.recent_panel.setEnabled(enabled)
         self.stepper.setEnabled(enabled)
         self.status.setVisible(not enabled and self.stack.currentIndex() == self.STEP_CONNECT)
-        for field in (self.host_input, self.port_input, self.username_input, self.auth_combo,
+        for field in (self.host_input, self.port_input, self.account, self.auth_combo,
                       self.key_input, self.password_input, self.key_browse_btn, self.connect_btn,
                       self.client_addr_input, self.client_name_input, self.auto, self.out_browse_btn,
                       self.output_path_input, self.settings_btn, self.refresh_btn, self.devices_btn,
-                      self.mode, self.local_test):
+                      self.mode, self.local_test, self.repair_btn, self.persist):
             field.setEnabled(enabled)
         self.speed_btn.setEnabled(enabled and self.connected)
         self._preview()
@@ -877,6 +931,34 @@ class MainWindow(QMainWindow):
 
     def _refresh(self):
         self._query(True)
+
+    def _repair(self):
+        if self.busy or not self.connected:
+            return
+        if QMessageBox.question(self, tr("fix_forward"), tr("fix_confirm"),
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        config = self._gather_config(True)
+        config.server_vpn_address = self.info["server"]
+        config.wg_listen_port = self.info["port"]
+        self._set_buttons_enabled(False)
+        self._worker = QueryWorker(config, self, repair_forwarding)
+        self._worker.result.connect(self._repaired)
+        self._worker.finished.connect(self._worker.deleteLater)
+        self._worker.start()
+
+    def _repaired(self, info, error):
+        self._set_buttons_enabled(True)
+        if error or not info or not info.get("forwarding"):
+            QMessageBox.warning(self, tr("error"), error or tr("forward_off"))
+            return
+        self.info = info
+        self._device_labels()
+        self._remember()
+        self._log(tr("fix_ok"))
+        if info.get("sysctl_backup"):
+            self._log("sysctl backup · " + info["sysctl_backup"])
+        QMessageBox.information(self, tr("fix_forward"), tr("fix_ok"))
 
     def _query(self, refresh):
         if self.busy:
@@ -919,8 +1001,17 @@ class MainWindow(QMainWindow):
             self.last_test = ""
             self._render_speed()
         self.host_key = self._worker.config.host_key
+        if not self._refreshing:
+            self.transfer_btn.setEnabled(False)
+            self.open_finder_btn.setEnabled(False)
+            self._last_output_path = ""
         self.info = info
+        self.persist.setChecked(True)
         self._remember()
+        try:
+            self.history.remember_preset(self._site(), self.username_input.text().strip())
+        except sqlite3.Error:
+            self._log(tr("storage_error"))
         self._log(f"{self._site()} · {tr('devices')} {len(info['peers'])} · {info['server'] or tr('first')}")
         if info["existing"] or not self._refreshing:
             addr = info["server"] or "10.8.0.1/24"
@@ -948,6 +1039,10 @@ class MainWindow(QMainWindow):
             self.log_summary.show()
             self.log_summary.setText(tr("status_validation_failed"))
             return
+        persist = self.persist.isChecked() and not self.persist.isHidden() and bool(self.info.get("os"))
+        if persist and QMessageBox.question(self, tr("persist"), tr("fix_confirm"),
+                                             QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
         self._log(tr("log_separator"))
         self._log(f"{self._site()} · {tr('log_deploy_start')}")
         self._log(tr("log_separator"))
@@ -958,6 +1053,8 @@ class MainWindow(QMainWindow):
         self.stepper.set_max_enabled(self.STEP_DEPLOY)
         self._navigate(self.STEP_DEPLOY)
         config = self._gather_config()
+        self.transfer_btn.setEnabled(False)
+        config.persist = persist
         self._worker = DeployWorker(config, self)
         self._worker.log_signal.connect(self._log)
         self._worker.finished_signal.connect(self._on_deploy_finished)
@@ -973,6 +1070,15 @@ class MainWindow(QMainWindow):
                              forwarding=True)
             self.info["peers"].append(dict(name=cfg.client_name, routes=[cfg.client_vpn_address],
                                            saved=True, live=True, handshake=0, rx=0, tx=0))
+            if cfg.report:
+                self.info = cfg.report
+                self._log(tr("verified_peer"))
+                self._log(tr("port_note").format(cfg.wg_listen_port))
+                if cfg.report.get("nat") is False or cfg.report.get("forward_rules") is False:
+                    self._log(tr("rules_note"))
+                if cfg.report.get("autostart") is False:
+                    self._log(tr("start_note"))
+            self.transfer_btn.setEnabled(True)
             for w in (self.server_addr_input, self.subnet_input, self.wg_port_input):
                 w.setReadOnly(True)
             self.client_name_input.clear()

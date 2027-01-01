@@ -26,12 +26,14 @@ def main():
     app.setOrganizationName("Urban's Cannon")
     app.setStyle("Fusion")
     apply_palette(app)
-    from gui import MainWindow
+    from gui import MainWindow, _rounded_logo, APP_VERSION
+    from launch import Launch
     from i18n import set_lang
     default = "zh" if QLocale.system().name().startswith("zh") else "en"
     set_lang(QSettings().value("preferences/language", default))
     window = MainWindow()
-    window.show()
+    splash = Launch(_rounded_logo(68, 16), APP_VERSION)
+    splash.present(window)
     sys.exit(app.exec())
 
 

@@ -73,6 +73,8 @@ class DeployConfig:
         self.mtu = mtu
         self.host_key = host_key
         self.expected_existing = expected_existing
+        self.persist = False
+        self.report = None
 
     def validate(self, connection_only=False):
         try:
@@ -123,6 +125,10 @@ def _create_ssh_client(config):
                        look_for_keys=False, allow_agent=False, **credentials)
         config.host_key = client.get_transport().get_remote_server_key()
         return client
+    except paramiko.AuthenticationException as exc:
+        client.close()
+        from i18n import tr
+        raise RuntimeError(tr("auth_failed")) from exc
     except Exception:
         client.close()
         raise
@@ -136,7 +142,8 @@ def _source():
 
 def _request(client, request, log=None, prepare=None):
     # Fixed helper only on the command line. User fields travel as JSON over stdin.
-    command = ('if [ "$(id -u)" = 0 ]; then set -- python3; else set -- sudo -n python3; fi; '
+    command = ('command -v python3 >/dev/null || { echo URBAN_PYTHON >&2; exit 1; }; '
+               'if [ "$(id -u)" = 0 ]; then set -- python3; else set -- sudo -n python3; fi; '
                'exec "$@" -I -c ' + shlex.quote(_source()))
     stdin, stdout, stderr = client.exec_command(command, timeout=360)
     stdin.write(json.dumps(request) + "\n")
@@ -145,10 +152,19 @@ def _request(client, request, log=None, prepare=None):
         line = stdout.readline()
         if not line:
             detail = stderr.read(512).decode(errors="replace").strip()
+            from i18n import tr
+            if "URBAN_PYTHON" in detail:
+                raise RuntimeError(tr("python_missing"))
+            if "sudo" in detail.lower():
+                raise RuntimeError(tr("sudo_missing"))
             raise RuntimeError(detail or "SSH ended unexpectedly. Refresh the device list before retrying.")
         result = json.loads(line)
         if "error" in result:
-            raise RuntimeError(result["error"] or "Remote operation failed.")
+            from i18n import tr
+            detail = result["error"] or "Remote operation failed."
+            if detail.startswith(("Unsupported OS", "Python 3.9", "systemd is required")):
+                detail = tr("os_hint") + " " + detail
+            raise RuntimeError(detail)
         if result.get("ready"):
             prepare(result)
             stdin.write("commit\n")
@@ -163,6 +179,15 @@ def _request(client, request, log=None, prepare=None):
 def server_info(config):
     with closing(_create_ssh_client(config)) as client:
         return _request(client, {"action": "inspect"})["info"]
+
+
+def repair_forwarding(config):
+    with closing(_create_ssh_client(config)) as client:
+        result = _request(client, dict(action="repair", server=config.server_vpn_address,
+                                       port=config.wg_listen_port))
+        info = result["info"]
+        info["sysctl_backup"] = result.get("backup", "")
+        return info
 
 
 def measure(config, detailed=False):
@@ -215,7 +240,7 @@ def deploy_wireguard(config: DeployConfig, log_callback: Optional[Callable[[str]
     private = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
                                 serialization.NoEncryption())
     public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    request = dict(action="deploy", expected=config.expected_existing,
+    request = dict(action="deploy", expected=config.expected_existing, preflight=True, persist=config.persist,
                    server=config.server_vpn_address, port=config.wg_listen_port,
                    address=config.client_vpn_address, name=config.client_name,
                    public=base64.b64encode(public).decode("ascii"))
@@ -242,6 +267,9 @@ def deploy_wireguard(config: DeployConfig, log_callback: Optional[Callable[[str]
                 result = _request(client, request, log, prepare)
                 if not saved or not result.get("done"):
                     raise RuntimeError("Deployment not confirmed. Refresh devices.")
+                config.report = result.get("report")
+                if result.get("sysctl_backup"):
+                    log("sysctl backup: " + result["sysctl_backup"])
                 if result.get("backup"):
                     log(f"Backup: {result['backup']}")
                 if result.get("forwarding_restored"):
