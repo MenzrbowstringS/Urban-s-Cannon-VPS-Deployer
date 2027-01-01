@@ -1,51 +1,35 @@
-"""
-main.py — Entry point for Urban's Cannon.
-
-Brand-locked "Verdant Bronze" dark theme. We use Qt's Fusion style with a
-custom dark palette so the bronze look renders consistently regardless of the
-host system's light/dark mode (the app should always look like its icon).
-"""
-
+"""Urban's Cannon desktop entry point."""
 import sys
-
+from PySide6.QtCore import QLocale, QSettings
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QPalette, QColor
 
 
-def _apply_dark_palette(app: QApplication) -> None:
-    """Verdant Bronze dark palette — see THEME in gui.py for the source tokens."""
-    pal = QPalette()
-    pal.setColor(QPalette.Window,          QColor("#1E1B16"))
-    pal.setColor(QPalette.WindowText,      QColor("#F2ECE0"))
-    pal.setColor(QPalette.Base,            QColor("#231F18"))
-    pal.setColor(QPalette.AlternateBase,   QColor("#2E2820"))
-    pal.setColor(QPalette.Text,            QColor("#F2ECE0"))
-    pal.setColor(QPalette.PlaceholderText, QColor("#827767"))
-    pal.setColor(QPalette.Button,          QColor("#2E2820"))
-    pal.setColor(QPalette.ButtonText,      QColor("#F2ECE0"))
-    pal.setColor(QPalette.Highlight,       QColor("#C5854C"))
-    pal.setColor(QPalette.HighlightedText, QColor("#1C140C"))
-    pal.setColor(QPalette.ToolTipBase,     QColor("#231F18"))
-    pal.setColor(QPalette.ToolTipText,     QColor("#F2ECE0"))
-    pal.setColor(QPalette.Disabled, QPalette.Text,       QColor("#827767"))
-    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#827767"))
-    pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor("#827767"))
-    app.setPalette(pal)
+def apply_palette(app):
+    palette = QPalette()
+    for role, value in (
+        (QPalette.Window, "#f3f6f6"), (QPalette.WindowText, "#172f36"),
+        (QPalette.Base, "#ffffff"), (QPalette.AlternateBase, "#f1f5f5"),
+        (QPalette.Text, "#172f36"), (QPalette.PlaceholderText, "#667d82"),
+        (QPalette.Button, "#ffffff"), (QPalette.ButtonText, "#16373b"),
+        (QPalette.Highlight, "#00786b"), (QPalette.HighlightedText, "#ffffff"),
+        (QPalette.ToolTipBase, "#16373b"), (QPalette.ToolTipText, "#ffffff"),
+    ):
+        palette.setColor(role, QColor(value))
+    palette.setColor(QPalette.Disabled, QPalette.Text, QColor("#697c80"))
+    app.setPalette(palette)
 
 
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Urban's Cannon")
     app.setOrganizationName("Urban's Cannon")
-
-    # Fusion gives us full control over the dark theme; macOS native style
-    # would fight our QSS and follow the system light/dark mode instead.
     app.setStyle("Fusion")
-    _apply_dark_palette(app)
-
-    # Dock icon is handled by the .app bundle's CFBundleIconFile.
-
+    apply_palette(app)
     from gui import MainWindow
+    from i18n import set_lang
+    default = "zh" if QLocale.system().name().startswith("zh") else "en"
+    set_lang(QSettings().value("preferences/language", default))
     window = MainWindow()
     window.show()
     sys.exit(app.exec())

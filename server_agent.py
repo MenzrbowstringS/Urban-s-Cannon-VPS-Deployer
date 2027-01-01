@@ -264,15 +264,15 @@ def main():
     elif request["action"] == "deploy":
         deploy(request)
     elif request["action"] == "speed":
-        emit(speed=download_speed())
+        emit(speed=download_speed(bool(request.get("detailed"))))
     else:
         raise ValueError("Unknown operation.")
 
 
-def download_speed():
+def download_speed(detailed=False):
     """Opt-in, fixed-size HTTPS sample. Never send SSH data or server config."""
     import urllib.request
-    headers = {"User-Agent": "UrbanCannon/1.4", "Cache-Control": "no-cache"}
+    headers = {"User-Agent": "UrbanCannon/1.5", "Cache-Control": "no-cache"}
     base = "https://speed.cloudflare.com/"
     ip = colo = ""
     try:
@@ -286,15 +286,35 @@ def download_speed():
     except (ValueError, OSError):
         pass  # A missing trace must not invalidate a complete speed sample.
     size = 5_000_000
-    request = urllib.request.Request(base + f"__down?bytes={size}", headers=headers)
-    start = time.monotonic()
-    with urllib.request.urlopen(request, timeout=15) as response:
-        chunk = response.read(1)
-        first = time.monotonic()
-        if response.status != 200 or not chunk or len(response.read(size)) != size - 1:
-            raise ValueError("Incomplete speed sample.")
-    return dict(ip=ip, colo=colo, first_ms=round((first - start) * 1000),
-                mbps=round(8 * size / (time.monotonic() - start) / 1e6, 1))
+
+    def receive(amount):
+        request = urllib.request.Request(base + f"__down?bytes={amount}", headers=headers)
+        start = time.monotonic()
+        with urllib.request.urlopen(request, timeout=15) as response:
+            chunk = response.read(1)
+            first = time.monotonic()
+            if response.status != 200 or not chunk or len(response.read(amount)) != amount - 1:
+                raise ValueError("Incomplete speed sample.")
+            end = time.monotonic()
+        return first - start, end - start
+
+    wait, elapsed = receive(size)
+    result = dict(ip=ip, colo=colo, first_ms=round(wait * 1000),
+                  mbps=round(8 * size / max(elapsed, 1e-6) / 1e6, 1))
+    if detailed:
+        # Same byte budget for both modes. Count wall time, never add per-flow rates.
+        from concurrent.futures import ThreadPoolExecutor
+        result["transfer"] = round(8 * (size - 1) / max(elapsed - wait, 1e-6) / 1e6, 1)
+        result["parallel"] = None
+        try:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                start = time.monotonic()
+                list(pool.map(receive, [size // 4] * 4))
+                took = time.monotonic() - start
+            result["parallel"] = round(8 * size / max(took, 1e-6) / 1e6, 1)
+        except (OSError, ValueError):
+            pass  # Preserve the single-connection result when a parallel transfer fails.
+    return result
 
 
 if __name__ == "__main__":

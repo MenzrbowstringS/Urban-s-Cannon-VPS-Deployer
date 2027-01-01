@@ -4,8 +4,8 @@
 
 | 平台 Platform | 下载 Download | 版本 Version |
 |:---:|---|---|
-| Windows | [Urbans-Cannon-1.4-Windows-Setup.exe](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.4-win/Urbans-Cannon-1.4-Windows-Setup.exe) | v1.4 |
-| macOS | [Urbans-Cannon-1.4.dmg](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.4-mac/Urbans-Cannon-1.4.dmg) | v1.4 |
+| Windows | [Urbans-Cannon-1.5-Windows-Setup.exe](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.5-win/Urbans-Cannon-1.5-Windows-Setup.exe) | v1.5 |
+| macOS | [Urbans-Cannon-1.5.dmg](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.5-mac/Urbans-Cannon-1.5.dmg) | v1.5 |
 
 ---
 
@@ -13,6 +13,7 @@
 
 | 版本 | 日期 | 更新内容 |
 |---|---|---|
+| v1.5 | 2027-01-01 | 重设计五个工作页面，按钮随文字和窗口调整。增加单连接与四连接对比、首字节后传输速度和本机 MTU 测试副本。 |
 | v1.4 | 2027-01-01 | 按服务器分组的设备快照和配置目录，独立本机测速，双端出口 IP、首字节时间、下载速度与历史对比。 |
 | v1.3 | 2027-01-01 | 设备列表与最近握手，自动查找空闲 IP，重名与路由冲突检查，转发检测，可选测速及 MTU。 |
 | v1.2 | 2026-06-05 | 新增多设备支持：再次部署时自动复用服务器密钥、自动递增客户端 IP、使用 `wg set` 热添加 Peer 不中断已有连接。修复 Windows 桌面图标模糊（缺少中间尺寸）。修复 macOS 构建脚本覆盖自定义图标的问题。 |
@@ -21,6 +22,7 @@
 
 | Version | Date | Changes |
 |---|---|---|
+| v1.5 | 2027-01-01 | Responsive bilingual desktop workspace, one vs. four connections, transfer rate after first byte, and optional MTU test copies. |
 | v1.4 | 2027-01-01 | Per-server inventory and output folders, local-only speed tests, exit IPs, time to first byte and measurement history. |
 | v1.3 | 2027-01-01 | Search devices, find unused addresses, check conflicts and forwarding, compare speeds and select an optional MTU. |
 | v1.2 | 2026-06-05 | Multi-device support: reuses server keys on subsequent deploys, auto-increments client IP, hot-adds peers via `wg set` without disrupting existing connections. Fixed blurry Windows desktop icon. Fixed macOS build script overwriting custom icon. |
@@ -35,9 +37,9 @@
 
 ### 区分服务器和线路
 
-在首页点「服务器记录」，从顶部菜单切换服务器。首次连接时开始记录，按主机地址和 SSH 端口区分。使用域名时按输入的域名归档。如果同一地址更换了主机，可先移除原来的本机记录。每个地址保留最新设备快照及最近 30 次测速，存放于本机应用数据目录，不含 SSH 密码或密钥。移除记录不会撤销设备，也不会删除配置文件。
+在侧栏点「我的服务器」，从顶部菜单切换服务器。首次连接时开始记录，按主机地址和 SSH 端口区分。使用域名时按输入的域名归档。如果同一地址更换了主机，可先移除原来的本机记录。每个地址保留最新设备快照及最近 30 次测速，存放于本机应用数据目录，不含 SSH 密码或密钥。移除记录不会撤销设备，也不会删除配置文件。
 
-首页「本机测速」无需登录。连接后「测速」分别显示本机与 VPS 的 Cloudflare 出口 IP、下载 Mbps、首字节耗时。先后在 VPN 开关两种状态下测试可比较线路。出口地址由单独的 HTTPS 请求测得，分流规则可能影响结果。
+「网络测速」中的「测试本机」无需登录。连接后「双端对比」分别显示本机与 VPS 的 Cloudflare 出口 IP、下载 Mbps、首字节耗时。先后在 VPN 开关两种状态下测试可比较线路。出口地址由单独的 HTTPS 请求测得，分流规则可能影响结果。
 
 ### 添加手机或其他设备
 
@@ -45,7 +47,14 @@
 2. 输入唯一名称，例如 `iphone`。保持「自动分配」开启即可。软件合并 wg0 运行状态和配置文件中的地址，跳过服务器、离线设备和已分配路由。手动指定时须填写空闲的 `/32` 地址。
 3. 点击「添加设备」。提交时会加锁并重新检查。已有设备无需重新导入。原文件会保留，同名新文件自动加编号。添加失败时先刷新再重试。
 4. 遇到断流时先看 IPv4 转发提示。已有服务器仅在部署时按需开启当前转发，不会全量重载 sysctl。若重启后再次关闭，请检查系统持久化配置。新服务器在 wg0 启动时开启转发。
-5. 「测速」经确认后从 Cloudflare 向本机与 VPS 各下载 5 MB。本机使用当前网络，可对照 VPN 开关前后的结果。短测包含建连时间，结果受线路、时段及缓存影响。若只有大包传输停滞，可在「网络设置」尝试 1380 或 1280 的 MTU，默认由客户端决定，仅影响新文件。
+5. 「网络测速」经确认后从 Cloudflare 下载，快速测速每端 5 MB，详细测速每端 10 MB。本机使用当前网络，可对照 VPN 开关前后的结果。短测包含建连时间，结果受线路、时段及缓存影响。若只有大包传输停滞，可在「网络设置」尝试 1380 或 1280 的 MTU，默认由客户端决定，仅影响新文件。
+
+### 判断慢在哪里
+
+- 在相同网络环境下暂停后台上传，用同一模式分别测 VPN 关闭与开启时的表现。只有你主动运行测速，应用才会请求 Cloudflare。双端测试按顺序运行，本机走当前系统路线，SSH 登录本身不会打开隧道。
+- 详细模式分别下载 1 × 5 MB 和同时下载 4 × 1.25 MB。四连接使用总字节数除以实际总耗时。首字节后速度剔除了 DNS、建连和响应等待。测试只能反映当次 HTTPS 下载表现，无法证明服务商设置了带宽上限。
+- 若握手正常但大文件卡住，在网络测速页选择 1380 或 1280 并点「生成 MTU 测试副本」，选择单设备的客户端配置。应用会在原目录另存副本。导入后只启用其中一个配置，测试完可切回原件。副本含同一私钥，不能用于另一台设备。
+- 升级保留 v1.4 设备与测速历史。旧测速没有记录的项目以短横线显示。
 
 ### 本软件的功能
 
@@ -118,7 +127,7 @@ chmod +x create_dmg.sh
 ./create_dmg.sh
 ```
 
-`.dmg` 文件在 `dist/Urbans-Cannon-1.4.dmg`
+`.dmg` 文件在 `dist/Urbans-Cannon-1.5.dmg`
 
 ### 打包 Windows 版本
 
@@ -139,7 +148,7 @@ build_windows.bat
 iscc installer.iss
 ```
 
-安装包在 `dist\Urbans-Cannon-1.4-Windows-Setup.exe`。
+安装包在 `dist\Urbans-Cannon-1.5-Windows-Setup.exe`。
 
 **GitHub Actions（推荐）：** 推送匹配 `v*-win` 的 tag（如 `v1.0-win`），GitHub Actions 会自动构建并将安装包发布为 Release。
 
@@ -199,15 +208,21 @@ A macOS / Windows desktop application that helps you automatically configure a p
 
 ### Compare servers and routes
 
-Open **VPS history** to switch hosts. Local storage keeps the latest snapshot and 30 measurements per entered host and SSH port, excluding keys and passwords. Hostnames are indexed by name. Forget an old snapshot when reusing an address for a replacement server. Forgetting a record leaves VPN devices and files intact.
+Open **My servers** to switch hosts. Local storage keeps the latest snapshot and 30 measurements per entered host and SSH port, excluding keys and passwords. Hostnames are indexed by name. Forget an old snapshot when reusing an address for a replacement server. Forgetting a record leaves VPN devices and files intact.
 
-**Local speed** works before login. After login, **Speed test** compares both systems and records exit IP, Mbps and time to first byte. Exit IP is sampled through a separate Cloudflare request and may depend on routing rules.
+**Test this computer** works before login. After login, **Test both** compares both systems and records exit IP, Mbps and time to first byte. Exit IP is sampled through a separate Cloudflare request and may depend on routing rules.
 
 ### Add another device
 
 Connect, open **Devices** and search by name or IP. **Refresh** reloads the snapshot. The last handshake is a timestamp, not continuous presence. Legacy peers without a name comment appear as unnamed. Enter a unique name, keep **Auto** enabled and click **Add device**. Offline peers and routed IPv4 ranges stay reserved. The server rechecks under a lock. Existing config files are preserved. Refresh after interrupted deployments.
 
-Adding a device checks IPv4 forwarding and restores it at runtime when disabled. New servers also enable it when wg0 starts. Existing installations with conflicting boot settings may need a separate persistent fix. **Speed test** requests confirmation before downloading 5 MB each on the computer and VPS from Cloudflare. Compare the current route with and without a VPN. Short samples include setup time. For stalled large transfers, **Settings** offers optional MTUs of 1380 or 1280 on new profiles.
+Adding a device checks IPv4 forwarding and restores it at runtime when disabled. New servers also enable it when wg0 starts. Existing installations with conflicting boot settings may need a separate persistent fix. **Speed test** requests confirmation before downloading 5 MB per endpoint in quick mode or 10 MB in detailed mode from Cloudflare. Compare the current route with and without a VPN. Short samples include setup time. For stalled large transfers, **Settings** offers optional MTUs of 1380 or 1280 on new profiles.
+
+### Interpreting results
+
+Detailed mode compares a single 5 MB request with four simultaneous 1.25 MB requests over the same route. Parallel throughput uses the elapsed time of the group. The transfer rate excludes waiting for the first byte. A short HTTPS sample alone cannot establish a provider cap. SSH login does not switch the computer's network route. Pause background transfers and compare like-for-like tests with and without the VPN.
+
+If large transfers stall, choose **Save MTU test copy** on the Speed test page. Select a single-peer client profile, then import the new file on the same device. It contains the same private key. Activate only one copy at a time. The source file and server remain unchanged.
 
 ### What This Software Does
 
@@ -280,7 +295,7 @@ chmod +x create_dmg.sh
 ./create_dmg.sh
 ```
 
-The `.dmg` will be at `dist/Urbans-Cannon-1.4.dmg`
+The `.dmg` will be at `dist/Urbans-Cannon-1.5.dmg`
 
 ### Building for Windows
 
@@ -301,7 +316,7 @@ The `.exe` will be at `dist\Urban's Cannon\Urban's Cannon.exe`.
 iscc installer.iss
 ```
 
-The installer will be at `dist\Urbans-Cannon-1.4-Windows-Setup.exe`.
+The installer will be at `dist\Urbans-Cannon-1.5-Windows-Setup.exe`.
 
 **GitHub Actions (recommended):** Push a tag matching `v*-win` (e.g., `v1.0-win`) to trigger an automated build on GitHub Actions. The installer will be uploaded as a release asset.
 
@@ -348,6 +363,10 @@ journalctl -u wg-quick@wg0 -n 50 --no-pager   # View logs
 - WireGuard private keys are never shown in the GUI log.
 - Only use this software on your own VPS.
 - Never share your VPS root password.
+
+### Tests
+
+Run `python -m unittest discover -s tests -v` with the dependencies installed. The test suite uses an in-memory database, temporary profiles, and simulated server operations. Override `QT_SCALE_FACTOR` to check additional display scales.
 
 ### License
 

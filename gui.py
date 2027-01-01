@@ -1,75 +1,26 @@
-"""
-gui.py — "Verdant Bronze" interface for Urban's Cannon.
-
-A brand-locked dark interface that looks like the product's own icon:
-charcoal surfaces, bronze primary actions, patina-teal for success/active,
-warm-stone text, and Menlo for technical values.
-
-Interaction headline — the Connect → Configure → Deploy flow is a single
-guided journey: a custom animated Stepper drives three sliding pages, and a
-successful SSH connection auto-advances (with a teal success beat) straight
-into VPN configuration.
-"""
-
+"""Urban's Cannon · desktop workspace. UI state stays independent of saved credentials."""
 import os
-from typing import Optional
-from datetime import datetime
 import sqlite3
-from pathlib import Path
-from history import History, default_output, endpoint
+from datetime import datetime
 from ipaddress import IPv4Interface
+from pathlib import Path
+from typing import Optional
 
+from PySide6.QtCore import Qt, QThread, Signal, QRectF, QSettings, QStandardPaths, QTimer
+from PySide6.QtGui import QColor, QPainter, QPixmap, QPainterPath
 from PySide6.QtWidgets import (
-    QApplication,
-    QComboBox,
-    QFileDialog,
-    QFormLayout,
-    QFrame,
-    QGraphicsDropShadowEffect,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QMainWindow,
-    QPlainTextEdit,
-    QPushButton,
-    QStackedWidget,
-    QVBoxLayout,
-    QWidget,
-    QGraphicsOpacityEffect,
-    QDialog,
-    QTextBrowser,
-    QTabWidget, QCheckBox, QMessageBox, QTableWidget, QTableWidgetItem, QAbstractItemView,
+    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+    QPlainTextEdit, QStackedWidget, QVBoxLayout, QWidget, QDialog, QTextBrowser, QTabWidget,
+    QCheckBox, QMessageBox, QSizePolicy, QProgressBar, QScrollArea, QButtonGroup,
 )
-from PySide6.QtCore import (
-    Qt,
-    QThread,
-    Signal,
-    QPropertyAnimation,
-    QParallelAnimationGroup,
-    QEasingCurve,
-    QTimer,
-    QPoint,
-    QPointF,
-    QRect,
-    QRectF,
-    QSize,
-    QSettings, QStandardPaths,
-    Property,
-)
-from PySide6.QtGui import QFont, QColor, QPainter, QPen, QPixmap, QPainterPath
-
-from deployer import DeployConfig, server_info, measure, deploy_wireguard
+from deployer import DeployConfig, server_info, measure, deploy_wireguard, mtu_copy
 from server_agent import next_address
+from history import History, default_output, endpoint
+from ui_kit import Combo as QComboBox, Button, WrapRow, Orbit, STYLE, label, layout_box, panel, line, scroll_page, data_table
 import i18n
 from i18n import tr, set_lang
 
-
-# Premium "Linear-tier" easing — cubic-bezier(0.32, 0.72, 0, 1). Used for every
-# transition so nothing ever moves on a generic linear / ease-in-out curve.
-def _premium_ease() -> QEasingCurve:
-    e = QEasingCurve(QEasingCurve.BezierSpline)
-    e.addCubicBezierSegment(QPointF(0.32, 0.72), QPointF(0.0, 1.0), QPointF(1.0, 1.0))
-    return e
+APP_VERSION = "1.5"
 
 
 def _reveal_in_file_manager(path: str) -> None:
@@ -118,158 +69,6 @@ def _rounded_logo(size: int, radius: int) -> Optional[QPixmap]:
     p.end()
     return out
 
-
-# ---------------------------------------------------------------------------
-# Theme tokens — "Verdant Bronze"
-# ---------------------------------------------------------------------------
-THEME = {
-    "bg":         "#1E1B16",  # warm charcoal (lifted out of near-black)
-    # Double-bezel card stack: bg < tray (lip) < core (raised face); fields recess.
-    "tray":       "#262119",  # card tray / outer shell
-    "tray_brd":   "#393227",  # tray hairline
-    "surface":    "#2E2820",  # card core (raised content face)
-    "hairline":   "#403930",  # core hairline
-    "hl":         "#52493C",  # core inner top highlight (machined edge)
-    "surface_hi": "#231F18",  # input fields (recessed into the core)
-    "field_brd":  "#433B30",  # input borders
-    "text":       "#F2ECE0",  # warm stone (brighter)
-    "text_dim":   "#A89C8B",  # labels / placeholders / status
-    "text_mute":  "#827767",
-    "bronze":     "#C5854C",
-    "bronze_hi":  "#D6975A",
-    "bronze_lo":  "#A96D39",
-    "bronze_ink": "#1C140C",  # text on bronze
-    "teal":       "#57B89A",  # patina — success / active
-    "teal_ink":   "#0E2019",  # text on teal
-    "amber":      "#E6AB4B",  # in-progress
-    "red":        "#E5594C",  # failure
-    "red_ink":    "#2A0E0B",
-    "log_bg":     "#16130E",  # terminal
-    "log_fg":     "#D2CABA",
-}
-
-import sys as _sys
-
-
-def _mono_family() -> str:
-    """Return the best available monospace font for the current platform."""
-    if _sys.platform == "darwin":
-        # Menlo ships with macOS and resolves reliably in Qt; "SF Mono" is a
-        # restricted system font that QFont often cannot load by family name.
-        return "Menlo"
-    # Windows: Cascadia Code ships with Windows Terminal and newer Windows;
-    # Consolas is the universal fallback that ships with every release.
-    return "Cascadia Code"
-
-APP_VERSION = "1.4"
-
-
-def _qss() -> str:
-    t = THEME
-    return f"""
-    QWidget#central {{
-        background: qradialgradient(cx:0.18, cy:0.0, radius:1.1,
-            fx:0.18, fy:0.0,
-            stop:0 #2A2218, stop:0.45 {t['bg']}, stop:1 {t['bg']});
-    }}
-    QLabel {{ color: {t['text']}; background: transparent; }}
-    QFrame#hrule {{ border: none; background: transparent; }}
-    QLabel#footer {{ color: {t['text_mute']}; font-size: 10px; }}
-
-    /* Double-bezel: a tray (lip) holding a raised core with a machined top edge */
-    QFrame#tray {{
-        background: {t['tray']};
-        border: 1px solid {t['tray_brd']};
-        border-radius: 17px;
-    }}
-    QFrame#card {{
-        background: {t['surface']};
-        border: 1px solid {t['hairline']};
-        border-top: 1px solid {t['hl']};
-        border-radius: 12px;
-    }}
-    QFrame#card[error="true"] {{
-        border: 1px solid {t['red']};
-        border-top: 1px solid {t['red']};
-    }}
-
-    QLineEdit, QComboBox {{
-        background: {t['surface_hi']};
-        border: 1px solid {t['field_brd']};
-        border-radius: 9px;
-        padding: 7px 12px;
-        min-height: 16px;            /* never compress below text height (anti-squish) */
-        color: {t['text']};
-        selection-background-color: {t['bronze']};
-        selection-color: {t['bronze_ink']};
-    }}
-    QLineEdit:focus, QComboBox:focus {{ border: 1px solid {t['teal']}; }}
-    QLineEdit:disabled, QComboBox:disabled {{ color: {t['text_mute']}; }}
-    QComboBox::drop-down {{ border: none; width: 22px; }}
-    QComboBox QAbstractItemView {{
-        background: {t['surface_hi']};
-        border: 1px solid {t['field_brd']};
-        border-radius: 8px;
-        color: {t['text']};
-        selection-background-color: {t['bronze']};
-        selection-color: {t['bronze_ink']};
-        outline: none;
-        padding: 4px;
-    }}
-
-    QPushButton#primary {{
-        background: {t['bronze']}; color: {t['bronze_ink']};
-        border: none; border-radius: 9px;
-        font-size: 13px; font-weight: 600; padding: 10px 24px;
-    }}
-    QPushButton#primary:hover {{ background: {t['bronze_hi']}; }}
-    QPushButton#primary:pressed {{ background: {t['bronze_lo']}; }}
-    QPushButton#primary:disabled {{ background: #3A332B; color: {t['text_mute']}; }}
-
-    QPushButton#secondary {{
-        background: transparent; color: {t['text']};
-        border: 1px solid {t['field_brd']}; border-radius: 8px;
-        font-size: 12px; padding: 8px 16px;
-    }}
-    QPushButton#secondary:hover {{ background: {t['surface_hi']}; border-color: #4A443A; }}
-    QPushButton#secondary:disabled {{ color: {t['text_mute']}; border-color: {t['hairline']}; }}
-
-    QPushButton#lang {{
-        background: {t['surface_hi']}; color: {t['text_dim']};
-        border: 1px solid {t['field_brd']}; border-radius: 7px;
-        font-size: 11px; font-weight: 600;
-    }}
-    QPushButton#lang:hover {{ color: {t['text']}; border-color: #4A443A; }}
-
-    QPushButton#help {{
-        background: {t['surface_hi']}; color: {t['bronze']};
-        border: 1px solid {t['field_brd']}; border-radius: 14px;
-        font-size: 14px; font-weight: 700;
-    }}
-    QPushButton#help:hover {{ color: {t['bronze_hi']}; border-color: {t['bronze']}; }}
-
-    QPlainTextEdit#log {{
-        background: {t['log_bg']}; color: {t['log_fg']};
-        border: 1px solid {t['hairline']}; border-radius: 12px;
-        padding: 14px;
-    }}
-
-    QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
-    QScrollBar::handle:vertical {{ background: #3A332B; border-radius: 5px; min-height: 28px; }}
-    QScrollBar::handle:vertical:hover {{ background: #4A443A; }}
-    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
-
-    QToolTip {{
-        background: {t['surface_hi']}; color: {t['text']};
-        border: 1px solid {t['field_brd']}; padding: 5px 9px; border-radius: 6px;
-    }}
-    """
-
-
-# ---------------------------------------------------------------------------
-# Worker threads
-# ---------------------------------------------------------------------------
 class QueryWorker(QThread):
     result = Signal(object, str)
 
@@ -303,450 +102,64 @@ class DeployWorker(QThread):
     def _log(self, msg: str):
         self.log_signal.emit(msg)
 
+class Navigation(QFrame):
+    """Keyboard-accessible navigation with live SSH state and no painted text."""
+    def __init__(self, window):
+        super().__init__()
+        self.setObjectName("rail")
+        box = layout_box(self, 16, 6)
+        box.addSpacing(6)
+        brand = QHBoxLayout()
+        logo = QLabel()
+        logo.setPixmap(_rounded_logo(38, 9))
+        brand.addWidget(logo)
+        brand.addSpacing(3)
+        wordmark = QVBoxLayout()
+        wordmark.setSpacing(2)
+        wordmark.addWidget(label("Urban’s Cannon", "brand"))
+        wordmark.addWidget(label("WIREGUARD   /   " + APP_VERSION, "version"))
+        brand.addLayout(wordmark)
+        brand.addStretch()
+        box.addLayout(brand)
+        box.addSpacing(28)
+        self.group = QButtonGroup(self)
+        self.buttons = {}
+        for index in (0, 1, 3, 4, 2):
+            name = window.pages[index]
+            glyph = "devices" if name == "device" else name
+            button = window.button("nav_" + name, lambda checked=False, n=index: window._navigate(n),
+                                   "nav", glyph)
+            button.setCheckable(True)
+            self.group.addButton(button, index)
+            self.buttons[index] = button
+            box.addWidget(button)
+        self.buttons[0].setChecked(True)
+        self.set_max_enabled(0)
+        orbit = Orbit()
+        orbit.setMaximumHeight(154)
+        box.addStretch(1)
+        box.addWidget(orbit, 5)
+        box.addStretch(1)
+        box.addWidget(window.button("guide", window._open_help, "nav", "help"))
+        window.lang_btn = Button("", "nav", "language")
+        window.lang_btn.clicked.connect(window._toggle_language)
+        box.addWidget(window.lang_btn)
+        box.addSpacing(6)
+        self.setMinimumWidth(204)
 
-# ---------------------------------------------------------------------------
-# UI helpers
-# ---------------------------------------------------------------------------
-def _card() -> QFrame:
-    """A double-bezel card: an outer tray (carrying a wide, diffuse ambient
-    shadow) wrapping a raised inner core where content lives. The core carries
-    an opacity effect so it can fade in on entry."""
-    tray = QFrame()
-    tray.setObjectName("tray")
-    # Parent the effect to the tray so Qt owns it — an unparented effect created
-    # in this function scope would be garbage-collected on return.
-    shadow = QGraphicsDropShadowEffect(tray)
-    shadow.setBlurRadius(46)          # wide + diffuse, not a harsh drop shadow
-    shadow.setXOffset(0)
-    shadow.setYOffset(14)
-    shadow.setColor(QColor(0, 0, 0, 66))
-    tray.setGraphicsEffect(shadow)
-
-    outer = QVBoxLayout(tray)
-    outer.setContentsMargins(5, 5, 5, 5)
-    outer.setSpacing(0)
-
-    core = QFrame()
-    core.setObjectName("card")
-    # Disabled at rest: a disabled effect renders the widget on the normal
-    # (crisp) path. We only enable it briefly for the stationary entry fade —
-    # an *enabled* opacity effect on a widget that is also being position-
-    # animated produces stale/offset cached pixmaps.
-    eff = QGraphicsOpacityEffect(core)
-    eff.setEnabled(False)
-    core.setGraphicsEffect(eff)
-    outer.addWidget(core)
-
-    tray._core = core
-    return tray
-
-
-def _card_layout(tray: QFrame) -> QVBoxLayout:
-    layout = QVBoxLayout(tray._core)
-    layout.setContentsMargins(22, 16, 22, 16)
-    layout.setSpacing(0)
-    return layout
-
-
-def _section_title(text: str) -> QLabel:
-    label = QLabel(text.upper())
-    f = label.font()
-    f.setPointSize(10)
-    f.setBold(True)
-    f.setLetterSpacing(QFont.AbsoluteSpacing, 1.2)
-    label.setFont(f)
-    label.setStyleSheet(f"color: {THEME['text_dim']};")
-    return label
-
-
-def _mono(widget: QWidget) -> QWidget:
-    f = QFont(_mono_family())
-    f.setStyleHint(QFont.Monospace)
-    f.setPointSize(12)
-    widget.setFont(f)
-    return widget
-
-
-def _form_label(text: str) -> QLabel:
-    lbl = QLabel(text)
-    lbl.setStyleSheet(f"color: {THEME['text_dim']};")
-    return lbl
-
-
-def _status_dot(color: str) -> QLabel:
-    dot = QLabel()
-    dot.setFixedSize(9, 9)
-    dot.setStyleSheet(f"background: {color}; border-radius: 4px;")
-    return dot
-
-
-# ---------------------------------------------------------------------------
-# Stepper — custom-painted guided progress rail
-# ---------------------------------------------------------------------------
-class Stepper(QWidget):
-    """Three connected nodes (Connect · Configure · Deploy) with an animated
-    teal rail. Completed steps show a check, the current step is bronze, and
-    upcoming steps are dim outlines. Clicking a node requests navigation."""
-
-    stepClicked = Signal(int)
-    lockedStepClicked = Signal(int)
-
-    def __init__(self, labels, parent=None):
-        super().__init__(parent)
-        self._labels = list(labels)
-        self._n = len(labels)
-        self._current = 0
-        self._rail = 0.0          # animated fill position in [0, n-1]
-        self._hover = -1
-        self._max_enabled = 0     # highest step the user may jump to (gating)
-        self._anim: Optional[QPropertyAnimation] = None
-        self.setFixedHeight(62)
-        self.setMinimumWidth(380)
-        self.setMouseTracking(True)
-
-    # --- animated rail property ---
-    def _get_rail(self) -> float:
-        return self._rail
-
-    def _set_rail(self, v: float):
-        self._rail = v
-        self.update()
-
-    rail = Property(float, _get_rail, _set_rail)
-
-    # --- public API ---
-    def set_step(self, index: int, animate: bool = True):
-        index = max(0, min(self._n - 1, index))
-        self._current = index
-        if animate:
-            self._anim = QPropertyAnimation(self, b"rail", self)
-            self._anim.setDuration(360)
-            self._anim.setStartValue(self._rail)
-            self._anim.setEndValue(float(index))
-            self._anim.setEasingCurve(_premium_ease())
-            self._anim.start()
-        else:
-            self._rail = float(index)
-            self.update()
-
-    def current(self) -> int:
-        return self._current
-
-    def set_max_enabled(self, index: int):
+    def set_max_enabled(self, index):
         self._max_enabled = index
-        self.update()
-
-    def set_labels(self, labels):
-        self._labels = list(labels)
-        self.update()
-
-    # --- geometry ---
-    def _node_centers(self):
-        pad = 56
-        w = self.width()
-        if self._n <= 1:
-            return [w / 2]
-        return [pad + i * (w - 2 * pad) / (self._n - 1) for i in range(self._n)]
-
-    _NODE_Y = 22
-    _NODE_R = 14
-
-    def _hit(self, x, y) -> int:
-        for i, cx in enumerate(self._node_centers()):
-            if abs(x - cx) < 42 and abs(y - self._NODE_Y) < 30:
-                return i
-        return -1
-
-    # --- events ---
-    def mousePressEvent(self, e):
-        i = self._hit(e.position().x(), e.position().y())
-        if i == -1 or i == self._current:
-            return
-        if i <= self._max_enabled:
-            self.stepClicked.emit(i)
-        else:
-            self.lockedStepClicked.emit(i)
-
-    def mouseMoveEvent(self, e):
-        i = self._hit(e.position().x(), e.position().y())
-        # only enabled, non-current nodes are interactive
-        h = i if (i != -1 and i <= self._max_enabled and i != self._current) else -1
-        self.setCursor(Qt.PointingHandCursor if h != -1 else Qt.ArrowCursor)
-        if h != self._hover:
-            self._hover = h
-            self.update()
-
-    def leaveEvent(self, e):
-        if self._hover != -1:
-            self._hover = -1
-            self.update()
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        centers = self._node_centers()
-        y = self._NODE_Y
-        r = self._NODE_R
-        x0, x1 = centers[0], centers[-1]
-
-        # rail — background then teal fill
-        p.setPen(QPen(QColor(THEME["hairline"]), 2))
-        p.drawLine(int(x0), y, int(x1), y)
-        if self._rail > 0 and self._n > 1:
-            frac = self._rail / (self._n - 1)
-            xe = x0 + (x1 - x0) * frac
-            p.setPen(QPen(QColor(THEME["teal"]), 2))
-            p.drawLine(int(x0), y, int(xe), y)
-
-        node_font = QFont(_mono_family())
-        node_font.setStyleHint(QFont.Monospace)
-        node_font.setPointSize(11)
-        node_font.setBold(True)
-
-        for i, cx in enumerate(centers):
-            done = i < self._current
-            current = i == self._current
-            locked = (not done) and (not current) and (i > self._max_enabled)
-            rect = QRectF(cx - r, y - r, 2 * r, 2 * r)
-
-            if current:
-                # soft bronze glow ring
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(184, 118, 62, 55))
-                p.drawEllipse(QRectF(cx - r - 5, y - r - 5, 2 * r + 10, 2 * r + 10))
-                p.setBrush(QColor(THEME["bronze"]))
-                p.drawEllipse(rect)
-            elif done:
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(THEME["teal"]))
-                p.drawEllipse(rect)
-            else:
-                p.setBrush(QColor(THEME["surface"]))
-                edge = "#4A443A" if (i == self._hover and not locked) else THEME["field_brd"]
-                p.setPen(QPen(QColor(edge), 1.5))
-                p.drawEllipse(rect)
-
-            # node glyph
-            p.setFont(node_font)
-            if done:
-                p.setPen(QColor(THEME["teal_ink"]))
-                p.drawText(rect, Qt.AlignCenter, "✓")
-            elif current:
-                p.setPen(QColor(THEME["bronze_ink"]))
-                p.drawText(rect, Qt.AlignCenter, str(i + 1))
-            elif locked:
-                self._draw_lock(p, cx, y, THEME["text_mute"])
-            else:
-                p.setPen(QColor(THEME["text_dim"] if i == self._hover else THEME["text_mute"]))
-                p.drawText(rect, Qt.AlignCenter, str(i + 1))
-
-            # label
-            lf = QFont()
-            lf.setPointSize(11)
-            lf.setBold(current)
-            p.setFont(lf)
-            if current:
-                p.setPen(QColor(THEME["text"]))
-            elif done:
-                p.setPen(QColor(THEME["teal"]))
-            elif locked:
-                p.setPen(QColor(THEME["text_mute"]))
-            else:
-                p.setPen(QColor(THEME["text_dim"]))
-            p.drawText(QRectF(cx - 64, y + r + 7, 128, 18), Qt.AlignCenter, self._labels[i])
-
-        p.end()
-
-    def _draw_lock(self, p, cx, cy, color):
-        """Tiny padlock glyph for locked steps."""
-        p.save()
-        c = QColor(color)
-        # shackle
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(c, 1.5))
-        p.drawArc(QRectF(cx - 3.0, cy - 5.2, 6.0, 6.4), 0, 180 * 16)
-        # body
-        p.setPen(Qt.NoPen)
-        p.setBrush(c)
-        p.drawRoundedRect(QRectF(cx - 4.2, cy - 1.6, 8.4, 6.6), 1.3, 1.3)
-        p.restore()
+        self.buttons[1].setEnabled(index >= 1)
+        self.buttons[1].setToolTip(tr("locked_tip") if index < 1 else "")
 
 
-# ---------------------------------------------------------------------------
-# Sliding pages
-# ---------------------------------------------------------------------------
-class SlidingStackedWidget(QStackedWidget):
-    """QStackedWidget with a horizontal slide transition between pages."""
-
-    DURATION = 300
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._active = False
-
-    def is_animating(self) -> bool:
-        return self._active
-
-    # Report only the CURRENT page's size, not the tallest page's. This lets the
-    # window shrink to fit a short page (Connect) instead of always reserving
-    # room for the tallest one (Configure), which otherwise leaves dead space.
-    def sizeHint(self) -> QSize:
-        w = self.currentWidget()
-        return w.sizeHint() if w is not None else super().sizeHint()
-
-    def minimumSizeHint(self) -> QSize:
-        w = self.currentWidget()
-        return w.minimumSizeHint() if w is not None else super().minimumSizeHint()
-
-    def slide_to(self, index: int):
-        current = self.currentIndex()
-        if self._active or index == current or index < 0 or index >= self.count():
-            if not self._active and index != current:
-                self.setCurrentIndex(index)
-            return
-
-        direction = 1 if index > current else -1
-        w = self.frameRect().width()
-        next_page = self.widget(index)
-
-        # Pre-size the incoming page to its own content height (and at least the
-        # current viewport height) so it never squishes while the window resizes.
-        content_h = max(next_page.sizeHint().height(), next_page.minimumSizeHint().height())
-        h = max(content_h, self.height())
-        next_page.setGeometry(QRect(direction * w, 0, w, h))
-        next_page.show()
-        next_page.raise_()                  # incoming slides in OVER the outgoing
-        self._active = True
-
-        # Only the incoming page is animated. The outgoing page stays put (it is
-        # fully covered by the end); animating it too would fight the stacked
-        # layout while the window height animates, producing jitter.
-        self._slide_anim = QPropertyAnimation(next_page, b"pos", self)
-        self._slide_anim.setDuration(self.DURATION)
-        self._slide_anim.setStartValue(QPoint(direction * w, 0))
-        self._slide_anim.setEndValue(QPoint(0, 0))
-        self._slide_anim.setEasingCurve(_premium_ease())
-
-        def _done():
-            self.setCurrentIndex(index)
-            self._active = False
-
-        self._slide_anim.finished.connect(_done)
-        self._slide_anim.start()
-
-
-# ---------------------------------------------------------------------------
-# Help / Instructions dialog
-# ---------------------------------------------------------------------------
-class HelpDialog(QDialog):
-    """Verdant Bronze styled 'How to Use' dialog with a startup toggle."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        t = THEME
-        self.setWindowTitle(tr("help_title"))
-        self.setModal(True)
-        self.setMinimumSize(500, 540)
-        self.resize(520, 600)
-        self.setStyleSheet(f"""
-            QDialog {{ background: {t['bg']}; }}
-            QTextBrowser {{
-                background: {t['tray']}; border: 1px solid {t['hairline']};
-                border-radius: 12px; padding: 16px 18px; color: {t['text']};
-            }}
-            QCheckBox {{ color: {t['text_dim']}; font-size: 12px; }}
-            QCheckBox::indicator {{
-                width: 15px; height: 15px; border-radius: 4px;
-                border: 1px solid {t['field_brd']}; background: {t['surface_hi']};
-            }}
-            QCheckBox::indicator:checked {{ background: {t['bronze']}; border-color: {t['bronze']}; }}
-            QPushButton#primary {{
-                background: {t['bronze']}; color: {t['bronze_ink']}; border: none;
-                border-radius: 9px; font-size: 13px; font-weight: 600; padding: 9px 22px;
-            }}
-            QPushButton#primary:hover {{ background: {t['bronze_hi']}; }}
-        """)
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 20, 22, 18)
-        lay.setSpacing(14)
-
-        # header: logo + title
-        hdr = QHBoxLayout()
-        hdr.setSpacing(12)
-        logo = _rounded_logo(36, 9)
-        if logo is not None:
-            lb = QLabel()
-            lb.setPixmap(logo)
-            lb.setFixedSize(36, 36)
-            hdr.addWidget(lb, alignment=Qt.AlignVCenter)
-        title = QLabel(tr("help_title"))
-        tfont = title.font()
-        tfont.setPointSize(16)
-        tfont.setWeight(QFont.DemiBold)
-        title.setFont(tfont)
-        title.setStyleSheet(f"color: {t['text']};")
-        hdr.addWidget(title)
-        hdr.addStretch()
-        ver = QLabel(f"Urban's Cannon · v{APP_VERSION}")
-        vfont = QFont(_mono_family())
-        vfont.setPointSize(10)
-        ver.setFont(vfont)
-        ver.setStyleSheet(f"color: {t['text_mute']};")
-        hdr.addWidget(ver, alignment=Qt.AlignVCenter)
-        lay.addLayout(hdr)
-
-        # body
-        self.browser = QTextBrowser()
-        self.browser.setOpenExternalLinks(True)
-        self.browser.setHtml(tr("help_html"))
-        lay.addWidget(self.browser, stretch=1)
-
-        # footer: startup toggle + close
-        footer = QHBoxLayout()
-        footer.setSpacing(10)
-        self.dont_show = QCheckBox(tr("help_dont_show"))
-        self.dont_show.setCursor(Qt.PointingHandCursor)
-        self.dont_show.setChecked(not QSettings().value("help/show_on_start", True, type=bool))
-        footer.addWidget(self.dont_show)
-        footer.addStretch()
-        ok = QPushButton(tr("help_got_it"))
-        ok.setObjectName("primary")
-        ok.setCursor(Qt.PointingHandCursor)
-        ok.setFixedHeight(38)
-        ok.setMinimumWidth(110)
-        ok.clicked.connect(self.accept)
-        footer.addWidget(ok)
-        lay.addLayout(footer)
-
-    def _persist(self):
-        QSettings().setValue("help/show_on_start", not self.dont_show.isChecked())
-
-    def accept(self):
-        self._persist()
-        super().accept()
-
-    def closeEvent(self, event):
-        self._persist()
-        super().closeEvent(event)
-
-
-# ---------------------------------------------------------------------------
-# Main window
-# ---------------------------------------------------------------------------
 class MainWindow(QMainWindow):
-
-    SSH_UNTESTED = 0
-    SSH_SUCCESS = 1
-    SSH_FAILURE = 2
-    SSH_BUSY = 3
-
-    STEP_CONNECT = 0
-    STEP_CONFIGURE = 1
-    STEP_DEPLOY = 2
+    STEP_CONNECT, STEP_CONFIGURE, STEP_DEPLOY, STEP_HISTORY, STEP_SPEED = range(5)
+    pages = ("connect", "device", "log", "history", "speed")
 
     def __init__(self, history=None):
         super().__init__()
+        self.persist_preferences = history is None
         if history is None:
             folder = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
             try:
@@ -758,454 +171,222 @@ class MainWindow(QMainWindow):
         self.history = history
         self._worker: Optional[QThread] = None
         self._last_output_path: str = ""
-        self._entry_anims = []      # keeps stagger animations alive
         self.info = dict(existing=False, peers=[], blocked="", forwarding=True)
         self.connected = self.busy = False
         self.host_key = None
-        self._did_intro = False
         self._init_ui()
 
     def closeEvent(self, event):
         if self.busy or any(worker.isRunning() for worker in self.findChildren(QThread)):
             event.ignore()
-            self.status_label.setText(tr("wait"))
+            self.setWindowTitle(tr("wait"))
             return
         event.accept()
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        if not self._did_intro:
-            self._did_intro = True
-            QTimer.singleShot(0, self._first_layout_ready)
+    def bind(self, widget, key, method="setText"):
+        setter = getattr(widget, method)
+        self.bindings.append((setter, key))
+        setter(tr(key))
+        return widget
 
-    def _first_layout_ready(self):
-        # Chrome = everything around the page stack (header, stepper, status,
-        # margins). Constant across pages, so we measure it once.
-        self._chrome_h = self.height() - self.stack.height()
-        self._fit_to_page(self.STEP_CONNECT, animate=False)
-        self._stagger_page_in(self.STEP_CONNECT)
-        if QSettings().value("help/show_on_start", True, type=bool):
-            QTimer.singleShot(300, self._open_help)
+    def button(self, key, callback, style="", glyph=""):
+        w = Button("", style, glyph)
+        w.clicked.connect(callback)
+        return self.bind(w, key)
 
-    def _open_help(self):
-        HelpDialog(self).exec()
+    def text(self, key, role="caption"):
+        return self.bind(label("", role, True), key)
 
-    # ==================================================================
-    # UI construction
-    # ==================================================================
-    def _init_ui(self):
-        self.setWindowTitle("Urban's Cannon  " + APP_VERSION)
-        # Hard floor only; the window auto-sizes to each step's content (see
-        # _fit_to_page), so it opens compact on Connect and grows for Configure.
-        self.setMinimumSize(620, 440)
-        self.resize(680, 600)
-
-        central = QWidget()
-        central.setObjectName("central")
-        central.setStyleSheet(_qss())
-        self.setCentralWidget(central)
-
-        root = QVBoxLayout(central)
-        root.setContentsMargins(30, 18, 30, 14)
-        root.setSpacing(0)
-
-        # ---- Header ----
-        title_row = QHBoxLayout()
-        title_row.setSpacing(14)
-
-        # Brand logo chip (the bronze cannon mark)
-        logo_pm = _rounded_logo(44, 11)
-        if logo_pm is not None:
-            self.logo_label = QLabel()
-            self.logo_label.setPixmap(logo_pm)
-            self.logo_label.setFixedSize(44, 44)
-            shadow = QGraphicsDropShadowEffect(self.logo_label)
-            shadow.setBlurRadius(18)
-            shadow.setXOffset(0)
-            shadow.setYOffset(4)
-            shadow.setColor(QColor(0, 0, 0, 120))
-            self.logo_label.setGraphicsEffect(shadow)
-            title_row.addWidget(self.logo_label, alignment=Qt.AlignVCenter)
-
-        title_block = QVBoxLayout()
-        title_block.setSpacing(3)
-
-        self.title_label = QLabel(tr("app_title"))
-        tf = self.title_label.font()
-        tf.setPointSize(21)
-        tf.setWeight(QFont.DemiBold)
-        tf.setLetterSpacing(QFont.AbsoluteSpacing, 0.4)
-        self.title_label.setFont(tf)
-        self.title_label.setStyleSheet(f"color: {THEME['text']};")
-
-        self.subtitle_label = QLabel(tr("app_subtitle"))
-        sf = self.subtitle_label.font()
-        sf.setPointSize(11)
-        self.subtitle_label.setFont(sf)
-        self.subtitle_label.setStyleSheet(f"color: {THEME['text_dim']};")
-
-        title_block.addWidget(self.title_label)
-        title_block.addWidget(self.subtitle_label)
-        title_row.addLayout(title_block, stretch=1)
-
-        self.help_btn = QPushButton("?")
-        self.help_btn.setObjectName("help")
-        self.help_btn.setFixedSize(28, 28)
-        self.help_btn.setCursor(Qt.PointingHandCursor)
-        self.help_btn.setToolTip(tr("help_tooltip"))
-        self.help_btn.clicked.connect(self._open_help)
-        title_row.addWidget(self.help_btn, alignment=Qt.AlignTop)
-
-        self.lang_btn = QPushButton(tr("lang_label"))
-        self.lang_btn.setObjectName("lang")
-        self.lang_btn.setFixedSize(38, 28)
-        self.lang_btn.setCursor(Qt.PointingHandCursor)
-        self.lang_btn.clicked.connect(self._toggle_language)
-        title_row.addWidget(self.lang_btn, alignment=Qt.AlignTop)
-
-        root.addLayout(title_row)
-        root.addSpacing(14)
-
-        # ---- Header divider (bronze hairline, fading at the edges) ----
-        rule = QFrame()
-        rule.setObjectName("hrule")
-        rule.setFixedHeight(1)
-        rule.setStyleSheet(
-            "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
-            f"stop:0 transparent, stop:0.5 {THEME['bronze']}66, stop:1 transparent);")
-        root.addWidget(rule)
-        root.addSpacing(16)
-
-        # ---- Stepper ----
-        self.stepper = Stepper([tr("step_connect"), tr("step_configure"), tr("step_deploy")])
-        self.stepper.stepClicked.connect(self._navigate)
-        self.stepper.lockedStepClicked.connect(self._on_locked_step)
-        root.addWidget(self.stepper)
-        root.addSpacing(12)
-
-        # ---- Sliding pages ----
-        self.stack = SlidingStackedWidget()
-        self.stack.addWidget(self._build_connection_page())
-        self.stack.addWidget(self._build_vpn_page())
-        self.stack.addWidget(self._build_log_page())
-        root.addWidget(self.stack, stretch=1)
-
-        # ---- Status bar ----
-        root.addSpacing(10)
-        status_row = QHBoxLayout()
-        status_row.setSpacing(8)
-        self.status_label = QLabel(tr("status_ready"))
-        self.status_label.setStyleSheet(f"color: {THEME['text_dim']}; font-size: 11px;")
-        status_row.addWidget(self.status_label)
-        status_row.addStretch()
-        # footer: live connection-status indicator (dot + label)
-        self.footer_dot = _status_dot(THEME["text_mute"])
-        status_row.addWidget(self.footer_dot, alignment=Qt.AlignVCenter)
-        self.footer_label = QLabel()
-        self.footer_label.setObjectName("footer")
-        ff = QFont(_mono_family())
-        ff.setPointSize(10)
-        self.footer_label.setFont(ff)
-        status_row.addWidget(self.footer_label, alignment=Qt.AlignVCenter)
-        root.addLayout(status_row)
-        self._set_footer(self.SSH_UNTESTED)
-        for w in (self.host_input, self.username_input, self.port_input, self.key_input, self.password_input):
-            w.textChanged.connect(self._invalidate)
-        self.auth_combo.currentIndexChanged.connect(self._invalidate)
-
-    # ==================================================================
-    # Page 1 — Connection
-    # ==================================================================
-    def _build_connection_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 2, 0, 0)
-        layout.setSpacing(13)
-
-        self.conn_tray = _card()
-        self.conn_card = self.conn_tray._core   # the bordered face (error flash target)
-        cl = _card_layout(self.conn_tray)
-        self.conn_section_title = _section_title(tr("vps_connection"))
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
-        toolbar.addWidget(self.conn_section_title, 1)
-        self.history_btn = QPushButton(tr("history"))
-        self.history_btn.clicked.connect(lambda: self._history())
-        self.local_test = QPushButton(tr("this_device"))
-        self.local_test.clicked.connect(lambda: self._speed(True))
-        for button in (self.history_btn, self.local_test):
-            button.setObjectName("secondary")
-            button.setCursor(Qt.PointingHandCursor)
-            toolbar.addWidget(button)
-        cl.addLayout(toolbar)
-        cl.addSpacing(12)
-
-        form = QFormLayout()
-        form.setSpacing(10)
-        form.setContentsMargins(0, 0, 0, 0)
-        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
-
-        self.host_label = _form_label(tr("host_ip"))
-        self.host_input = QLineEdit()
-        self.host_input.setPlaceholderText(tr("placeholder_host"))
-        self.host_input.setMinimumWidth(300)
-        _mono(self.host_input)
-        form.addRow(self.host_label, self.host_input)
-
-        port_user_row = QHBoxLayout()
-        port_user_row.setSpacing(12)
-        self.port_input = QLineEdit("22")
-        self.port_input.setFixedWidth(84)
-        self.port_input.setPlaceholderText("22")
-        _mono(self.port_input)
-        port_user_row.addWidget(self.port_input)
-        self.username_input = QLineEdit("root")
-        self.username_input.setPlaceholderText("root")
-        _mono(self.username_input)
-        port_user_row.addWidget(self.username_input, stretch=1)
-        self.pu_label = _form_label(tr("ssh_port") + " / " + tr("username"))
-        form.addRow(self.pu_label, port_user_row)
-
-        self.auth_label = _form_label(tr("auth_method"))
-        self.auth_combo = QComboBox()
-        self.auth_combo.addItems([tr("auth_password"), tr("auth_key")])
-        self.auth_combo.currentIndexChanged.connect(self._on_auth_changed)
-        form.addRow(self.auth_label, self.auth_combo)
-
-        self.pwd_label = _form_label(tr("password"))
-        self.password_input = QLineEdit()
-        self.password_input.setEchoMode(QLineEdit.Password)
-        self.password_input.setPlaceholderText(tr("placeholder_password"))
-        form.addRow(self.pwd_label, self.password_input)
-
-        self.key_label = _form_label(tr("ssh_key"))
-        key_row = QHBoxLayout()
-        key_row.setSpacing(8)
-        self.key_input = QLineEdit()
-        self.key_input.setPlaceholderText(tr("placeholder_key"))
-        _mono(self.key_input)
-        key_row.addWidget(self.key_input)
-        self.key_browse_btn = QPushButton(tr("browse"))
-        self.key_browse_btn.setObjectName("secondary")
-        self.key_browse_btn.setCursor(Qt.PointingHandCursor)
-        self.key_browse_btn.clicked.connect(self._browse_key)
-        key_row.addWidget(self.key_browse_btn)
-        form.addRow(self.key_label, key_row)
-        self.key_input.setVisible(False)
-        self.key_browse_btn.setVisible(False)
-        self.key_label.setVisible(False)
-
-        cl.addLayout(form)
-        layout.addWidget(self.conn_tray)
-
-        # Connect action row
-        connect_row = QHBoxLayout()
-        connect_row.setSpacing(10)
-        self.ssh_dot = _status_dot(THEME["text_mute"])
-        connect_row.addWidget(self.ssh_dot, alignment=Qt.AlignVCenter)
-        self.ssh_hint = QLabel("")
-        self.ssh_hint.setStyleSheet(f"color: {THEME['text_dim']}; font-size: 11px;")
-        connect_row.addWidget(self.ssh_hint)
-        connect_row.addStretch()
-        self.connect_btn = QPushButton(tr("connect"))
-        self.connect_btn.setObjectName("primary")
-        self.connect_btn.setCursor(Qt.PointingHandCursor)
-        self.connect_btn.setFixedHeight(40)
-        self.connect_btn.setMinimumWidth(150)
-        self.connect_btn.clicked.connect(self._on_connect)
-        connect_row.addWidget(self.connect_btn)
-        layout.addLayout(connect_row)
-
-        layout.addStretch()
-        return page
-
-    # ==================================================================
-    # Page 2 — VPN Config
-    # ==================================================================
-    def _build_vpn_page(self):
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 2, 0, 0)
-        layout.setSpacing(12)
-        top = _card()
-        inner = _card_layout(top)
-        header = QHBoxLayout()
-        header.setSpacing(7)
-        self.node = _mono(QLabel())
-        self.node.setTextFormat(Qt.PlainText)
-        self.node.setStyleSheet("color: #57B89A; font-weight: 600;")
-        header.addWidget(self.node, 1)
-        self.refresh_btn = QPushButton()
-        self.devices_btn = QPushButton()
-        self.speed_btn = QPushButton()
-        self.settings_btn = QPushButton()
-        for button, slot in ((self.devices_btn, self._devices), (self.refresh_btn, self._refresh),
-                             (self.speed_btn, self._speed), (self.settings_btn, self._settings)):
-            button.setObjectName("secondary")
-            button.setStyleSheet("padding: 8px 10px;")
-            button.setCursor(Qt.PointingHandCursor)
-            button.clicked.connect(slot)
-            header.addWidget(button)
-        inner.addLayout(header)
-        self.health = QLabel()
-        self.health.setWordWrap(True)
-        self.health.setStyleSheet("color: #E6AB4B; padding-top: 6px")
-        inner.addWidget(self.health)
-        layout.addWidget(top)
-
-        # Keep infrequently edited server fields accessible without crowding small screens.
-        self.options = QDialog(self)
-        self.options.setMinimumWidth(460)
-        self.options.setStyleSheet(_qss())
-        form = QFormLayout(self.options)
-        form.setContentsMargins(24, 24, 24, 24)
-        form.setSpacing(12)
-        self.wg_section_title = _section_title(tr("wg_settings"))
-        form.addRow(self.wg_section_title)
-        for prefix, field, key, value in (
-            ("wg_port", "wg_port", "listen_port", "51820"),
-            ("subnet", "subnet", "vpn_subnet", "10.8.0.0/24"),
-            ("server", "server_addr", "server_addr", "10.8.0.1/24"),
-            ("dns", "dns", "dns", "1.1.1.1, 8.8.8.8"),
-            ("allowed", "allowed_ips", "allowed_ips", "0.0.0.0/0"),
-        ):
-            label, edit = _form_label(tr(key)), _mono(QLineEdit(value))
-            setattr(self, prefix + "_label", label)
-            setattr(self, field + "_input", edit)
-            form.addRow(label, edit)
-        self.mtu_input = QComboBox()
-        self.mtu_input.addItems([tr("default_mtu"), "1420", "1380", "1280"])
-        form.addRow(_form_label("MTU"), self.mtu_input)
-        self.tip = QLabel(tr("mtu_tip"))
-        self.tip.setStyleSheet("color: #A89C8B;")
-        self.tip.setWordWrap(True)
-        form.addRow(self.tip)
-        done = QPushButton("OK")
-        done.setObjectName("primary")
-        done.clicked.connect(self.options.accept)
-        form.addRow(done)
-
-        card = _card()
-        body = _card_layout(card)
-        self.client_section_title = _section_title(tr("client_section"))
-        body.addWidget(self.client_section_title)
-        body.addSpacing(12)
-        form2 = QFormLayout()
-        form2.setSpacing(10)
-        form2.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.client_name_label = _form_label(tr("client_name"))
-        self.client_name_input = QLineEdit()
-        self.client_name_input.setMaxLength(63)
-        form2.addRow(self.client_name_label, self.client_name_input)
-        self.client_addr_label = _form_label(tr("client_addr"))
-        self.client_addr_input = _mono(QLineEdit())
-        self.auto = QCheckBox()
-        self.auto.setChecked(True)
-        self.auto.setStyleSheet("color: #57B89A;")
+    def field(self, key, widget, extra=None):
+        container = QWidget()
+        col = layout_box(container, 0, 6)
+        caption = self.bind(label("", "field"), key)
+        caption.setBuddy(widget)
+        col.addWidget(caption)
         row = QHBoxLayout()
-        row.addWidget(self.client_addr_input, 1)
-        row.addWidget(self.auto)
-        form2.addRow(self.client_addr_label, row)
-        self.output_label = _form_label(tr("output"))
-        out_row = QHBoxLayout()
-        out_row.setSpacing(8)
-        default_out = os.path.join(os.path.expanduser("~"), "Desktop", "client-wireguard.conf")
-        self.output_path_input = QLineEdit(default_out)
-        _mono(self.output_path_input)
-        out_row.addWidget(self.output_path_input)
-        self.out_browse_btn = QPushButton(tr("browse"))
-        self.out_browse_btn.setObjectName("secondary")
-        self.out_browse_btn.setCursor(Qt.PointingHandCursor)
-        self.out_browse_btn.clicked.connect(self._browse_output)
-        out_row.addWidget(self.out_browse_btn)
-        form2.addRow(self.output_label, out_row)
+        row.setSpacing(8)
+        row.addWidget(widget, 1)
+        if extra is not None:
+            row.addWidget(extra)
+        col.addLayout(row)
+        return container
 
-        self.client_name_input.textChanged.connect(self._update_output_path)
+    def _init_ui(self):
+        self.bindings = []
+        self.result = []
+        self.last_test = ""
+        self.setWindowTitle("Urban’s Cannon  ·  " + APP_VERSION)
+        self.setStyleSheet(STYLE)
+        self.setMinimumSize(700, 485)
+        self.resize(968, 700)
+        root = QWidget()
+        root.setObjectName("workspace")
+        self.setCentralWidget(root)
+        split = layout_box(root, 0, 0, True)
+        self.stepper = Navigation(self)
+        split.addWidget(self.stepper)
+        self.stack = QStackedWidget()
+        split.addWidget(self.stack, 1)
+        self.sections = []
+        for name in self.pages:
+            area, box = scroll_page()
+            box.addWidget(self.text("nav_" + name, "title"))
+            box.addWidget(self.text("intro_" + name))
+            self.stack.addWidget(area)
+            self.sections.append(box)
+        self._build_connection_page()
+        self._build_vpn_page()
+        self._build_log_page()
+        self._build_history()
+        self._build_speed()
+        for box in self.sections:
+            box.addStretch(1)
+        self.status = QProgressBar()
+        self.status.setRange(0, 0)
+        self.status.setTextVisible(False)
+        self.status.setFixedHeight(4)
+        self.status.hide()
+        self.sections[0].insertWidget(2, self.status)
+        self._retranslate()
+        for field in (self.host_input, self.username_input, self.port_input, self.key_input, self.password_input):
+            field.textChanged.connect(self._invalidate)
+        self.auth_combo.currentIndexChanged.connect(self._invalidate)
+        self.host_input.setFocus()
 
-        body.addLayout(form2)
-        layout.addWidget(card)
+    def _build_connection_page(self):
+        box = self.sections[0]
+        card = panel(box)
+        card.addWidget(self.text("access", "heading"))
+        self.host_input = self.bind(QLineEdit(), "placeholder_host", "setPlaceholderText")
+        self.port_input = QLineEdit("22")
+        self.username_input = QLineEdit("root")
+        self.auth_combo = QComboBox()
+        self.auth_combo.addItems(["", ""])
+        self.auth_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        card.addWidget(WrapRow(self.field("host", self.host_input), self.field("ssh_port_short", self.port_input),
+                               ratios=[3, 1], threshold=380))
+        card.addWidget(WrapRow(self.field("login_user", self.username_input),
+                               self.field("method", self.auth_combo), threshold=400))
+        self.password_input = self.bind(QLineEdit(), "placeholder_password", "setPlaceholderText")
+        self.password_input.setEchoMode(QLineEdit.Password)
+        self.password_input.returnPressed.connect(self._on_connect)
+        self.password_group = self.field("password_short", self.password_input)
+        self.key_input = self.bind(QLineEdit(), "placeholder_key", "setPlaceholderText")
+        self.key_browse_btn = self.button("browse", self._browse_key)
+        self.key_group = self.field("ssh_key", self.key_input, self.key_browse_btn)
+        self.key_group.hide()
+        card.addWidget(self.password_group)
+        card.addWidget(self.key_group)
+        self.auth_combo.currentIndexChanged.connect(self._on_auth_changed)
+        card.addWidget(line())
+        self.connect_btn = self.button("connect_action", self._on_connect, "primary")
+        card.addWidget(WrapRow(self.text("privacy"), self.connect_btn, ratios=[1, 0], threshold=430))
+        self.status_label = label("", "alert", True)
+        box.addWidget(self.status_label)
+        self.status_label.hide()
+        self.recent_panel = QWidget()
+        recent = layout_box(self.recent_panel, 0, 8)
+        recent.addWidget(self.text("recent", "heading"))
+        self.recent = QComboBox()
+        self.recent.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.bind(self.recent, "recent", "setAccessibleName")
+        recent.addWidget(WrapRow(self.recent, self.button("reuse", self._reuse), ratios=[1, 0], threshold=400))
+        box.addWidget(self.recent_panel)
+        self._recent_servers()
 
-        # Deploy button
-        deploy_row = QHBoxLayout()
-        self.hint = QLabel()
-        self.hint.setStyleSheet("color: #E6AB4B; font-size: 12px;")
-        self.hint.setWordWrap(True)
-        deploy_row.addWidget(self.hint, 1)
-        self.deploy_btn = QPushButton(tr("deploy_vpn"))
-        self.deploy_btn.setObjectName("primary")
+    def _recent_servers(self):
+        self.recent.clear()
+        try:
+            for info in self.history.servers():
+                self.recent.addItem(info["site"])
+        except (sqlite3.Error, ValueError):
+            self._log(tr("storage_error"))
+        self.recent_panel.setVisible(self.recent.count() > 0)
+
+    def _reuse(self):
+        host, _, port = self.recent.currentText().rpartition(":")
+        if host and port.isdigit():
+            self.password_input.clear()
+            self.key_input.clear()
+            self.host_input.setText(host.strip("[]"))
+            self.port_input.setText(port)
+            self._invalidate()
+            (self.key_input if self.auth_combo.currentIndex() else self.password_input).setFocus()
+
+    def _build_vpn_page(self):
+        box = self.sections[1]
+        self.node = label("", "heading", True)
+        self.refresh_btn = self.button("refresh", self._refresh)
+        self.devices_btn = self.button("devices", self._devices)
+        actions = WrapRow(self.devices_btn, self.refresh_btn)
+        box.addWidget(WrapRow(self.node, actions, ratios=[1, 0], threshold=460))
+        self.health = label("", "alert", True)
+        box.addWidget(self.health)
+        card = panel(box)
+        card.addWidget(self.text("new_profile", "heading"))
+        self.client_name_input = self.bind(QLineEdit(), "name_hint", "setPlaceholderText")
+        self.client_name_input.setMaxLength(63)
+        self.client_addr_input = QLineEdit()
+        self.auto = self.bind(QCheckBox(), "automatic")
+        self.auto.setChecked(True)
+        card.addWidget(WrapRow(self.field("device_name", self.client_name_input),
+                               self.field("assigned", self.client_addr_input, self.auto),
+                               ratios=[4, 5], threshold=500))
+        self.output_path_input = QLineEdit()
+        self.out_browse_btn = self.button("browse", self._browse_output)
+        card.addWidget(self.field("storage", self.output_path_input, self.out_browse_btn))
+        self.hint = label("", "alert", True)
+        card.addWidget(self.hint)
+        card.addWidget(line())
+        self.deploy_btn = Button("", "primary")
         self.deploy_btn.clicked.connect(self._on_deploy)
-        self.deploy_btn.setFixedHeight(42)
-        self.deploy_btn.setMinimumWidth(170)
-        self.deploy_btn.setCursor(Qt.PointingHandCursor)
-        deploy_row.addWidget(self.deploy_btn)
-        layout.addLayout(deploy_row)
-        self.auto.toggled.connect(self._preview)
+        self.settings_btn = self.button("open_settings", self._settings)
+        card.addWidget(WrapRow(self.settings_btn, self.deploy_btn))
+        self._build_options()
+        self.client_name_input.textChanged.connect(self._update_output_path)
+        self.client_name_input.textChanged.connect(self._preview)
         self.client_addr_input.textEdited.connect(self._preview)
         self.output_path_input.textChanged.connect(self._preview)
-        self.client_name_input.textChanged.connect(self._preview)
-        self._device_labels()
+        self.auto.toggled.connect(self._preview)
 
-        layout.addStretch()
-        return page
+    def _build_options(self):
+        self.options = QDialog(self)
+        self.options.resize(540, 600)
+        layout = layout_box(self.options, 0, 0)
+        area, box = scroll_page()
+        layout.addWidget(area)
+        self.options_hint = label("", "caption", True)
+        box.addWidget(self.options_hint)
+        self.wg_port_input = QLineEdit("51820")
+        self.server_addr_input = QLineEdit("10.8.0.1/24")
+        self.subnet_input = QLineEdit("10.8.0.0/24")
+        self.dns_input = QLineEdit("1.1.1.1, 8.8.8.8")
+        self.allowed_ips_input = QLineEdit("0.0.0.0/0")
+        self.mtu_input = QComboBox()
+        self.mtu_input.addItems(["", "1420", "1380", "1280"])
+        box.addWidget(WrapRow(self.field("listen_port", self.wg_port_input),
+                              self.field("vpn_subnet", self.subnet_input), threshold=375))
+        box.addWidget(self.field("server_addr", self.server_addr_input))
+        box.addWidget(self.field("dns", self.dns_input))
+        box.addWidget(self.field("allowed_ips", self.allowed_ips_input))
+        box.addWidget(self.field("MTU", self.mtu_input))
+        box.addWidget(self.text("mtu_tip"))
+        box.addWidget(WrapRow(self.button("cancel", self.options.reject),
+                              self.button("apply", self.options.accept, "primary")))
 
-    # ==================================================================
-    # Page 3 — Log
-    # ==================================================================
-    def _build_log_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 2, 0, 0)
-        layout.setSpacing(12)
-
-        self.log_view = QPlainTextEdit()
-        self.log_view.setObjectName("log")
+    def _build_log_page(self):
+        box = self.sections[2]
+        self.log_summary = label("", "heading", True)
+        box.addWidget(self.log_summary)
+        self.log_view = self.bind(QPlainTextEdit(), "log_empty", "setPlaceholderText")
+        self.log_view.setObjectName("console")
         self.log_view.setReadOnly(True)
-        self.log_view.setMaximumBlockCount(5000)
-        self.log_view.setMinimumHeight(360)   # keep the Deploy page comfortably tall
-        lf = QFont(_mono_family())
-        lf.setStyleHint(QFont.Monospace)
-        lf.setPointSize(11)
-        self.log_view.setFont(lf)
-        layout.addWidget(self.log_view, stretch=1)
-
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
-        self.open_finder_btn = QPushButton(tr("show_finder"))
+        self.log_view.setMinimumHeight(290)
+        self.log_view.setMaximumBlockCount(2000)
+        box.addWidget(self.log_view)
+        self.open_finder_btn = self.button("show_finder", self._on_open_finder, "primary")
         self.open_finder_btn.setEnabled(False)
-        self.open_finder_btn.setObjectName("secondary")
-        self.open_finder_btn.setCursor(Qt.PointingHandCursor)
-        self.open_finder_btn.clicked.connect(self._on_open_finder)
-        bar.addWidget(self.open_finder_btn)
-        bar.addStretch()
-        self.clear_log_btn = QPushButton(tr("clear_log"))
-        self.clear_log_btn.setObjectName("secondary")
-        self.clear_log_btn.setCursor(Qt.PointingHandCursor)
-        self.clear_log_btn.clicked.connect(self._on_clear_log)
-        bar.addWidget(self.clear_log_btn)
-        layout.addLayout(bar)
-
-        return page
-
-    # ==================================================================
-    # Navigation
-    # ==================================================================
-    def _device_labels(self):
-        self.devices_btn.setText(f"{tr('devices')}  {len(self.info['peers'])}")
-        self.refresh_btn.setText(tr("refresh"))
-        self.settings_btn.setText(tr("details"))
-        self.speed_btn.setText(tr("speed"))
-        self.auto.setText(tr("automatic"))
-        self.client_name_input.setPlaceholderText(tr("name_hint"))
-        self.mtu_input.setItemText(0, tr("default_mtu"))
-        self.tip.setText(tr("mtu_tip"))
-        self.deploy_btn.setText(tr("new_device" if self.info["existing"] else "deploy_vpn"))
-        address = self.host_input.text().strip()
-        self.node.setText(address if len(address) <= 16 else address[:14] + "…")
-        self.node.setToolTip(f"{address}   ·   {self.info.get('server') or tr('first')}")
-        warning = self.info["blocked"] or ("" if self.info["forwarding"] else tr("forward_off"))
-        self.health.setText(warning)
-        self.health.setVisible(bool(warning))
-        self._preview()
+        box.addWidget(WrapRow(self.button("clear_log", self._on_clear_log), self.open_finder_btn))
 
     def _settings(self):
         self.options.setWindowTitle(tr("details"))
@@ -1241,56 +422,9 @@ class MainWindow(QMainWindow):
         self.issue = issue
         exists = os.path.lexists(os.path.expanduser(self.output_path_input.text()))
         self.hint.setText(issue or (tr("path_hint") if exists else ""))
+        self.hint.setVisible(bool(self.hint.text()))
         self.deploy_btn.setEnabled(bool(name and self.connected and not self.busy
                                         and not issue and not self.info["blocked"]))
-
-    def _peer_table(self, peers):
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 10, 0, 0)
-        layout.setSpacing(10)
-        search = QLineEdit()
-        search.setPlaceholderText(tr("search"))
-        layout.addWidget(search)
-        table = QTableWidget(len(peers), 5)
-        table.setHorizontalHeaderLabels([tr(k) for k in ("device", "address", "seen", "traffic", "state")])
-        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        table.verticalHeader().hide()
-        table.verticalHeader().setDefaultSectionSize(42)
-        table.setShowGrid(False)
-        table.setWordWrap(False)
-        table.setAlternatingRowColors(True)
-        table.setStyleSheet("QTableWidget{border:1px solid #433B30; border-radius:6px;}"
-                            "QTableWidget::item{padding-left:9px;}QHeaderView::section{background:#393227;color:#F2ECE0;padding:9px;border:0;}")
-        for i, peer in enumerate(peers):
-            seen = (datetime.fromtimestamp(peer["handshake"]).strftime("%Y-%m-%d %H:%M")
-                    if peer["handshake"] else tr("never"))
-            traffic = (f"{peer['rx']/1048576:.1f} / {peer['tx']/1048576:.1f} MiB"
-                       if peer["live"] else "—")
-            source = "both" if peer["live"] and peer["saved"] else "live" if peer["live"] else "saved"
-            for j, text in enumerate((peer["name"] or tr("unnamed"), ", ".join(peer["routes"]),
-                                      seen, traffic, tr(source))):
-                item = QTableWidgetItem(text)
-                if j == 1:
-                    item.setForeground(QColor(THEME["teal"]))
-                table.setItem(i, j, item)
-        table.resizeColumnsToContents()
-        for i, minimum in enumerate((133, 147, 162, 158, 118)):
-            table.setColumnWidth(i, max(minimum, min(table.columnWidth(i) + 20, 320)))
-        table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        table.horizontalHeader().setStretchLastSection(True)
-        table.setSortingEnabled(True)
-        table.sortItems(0, Qt.AscendingOrder)
-
-        def filter_rows(value):
-            for row in range(table.rowCount()):
-                matches = any(value.casefold() in table.item(row, j).text().casefold() for j in (0, 1))
-                table.setRowHidden(row, not matches)
-        search.textChanged.connect(filter_rows)
-        layout.addWidget(table)
-        layout.addWidget(QLabel(tr("inventory_hint")))
-        return page
 
     def _site(self):
         return endpoint(self.host_input.text(), self.port_input.text() or 22)
@@ -1301,372 +435,246 @@ class MainWindow(QMainWindow):
         except (sqlite3.Error, ValueError) as exc:
             self._log(f"{tr('storage_error')} · {exc}")
 
-    def _history(self, selected=None, speeds=False):
+    def _build_history(self):
+        box = self.sections[3]
+        card = panel(box)
+        self.chooser = QComboBox()
+        self.chooser.setMinimumContentsLength(12)
+        self.chooser.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.chooser.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.chooser.currentIndexChanged.connect(self._reload_site)
+        self.forget_btn = self.button("clear_snapshot", self._forget)
+        self.bind(self.chooser, "choose_site", "setAccessibleName")
+        card.addWidget(WrapRow(self.chooser, self.forget_btn, ratios=[1, 0], threshold=440))
+        self.snapshot = label("", "caption", True)
+        card.addWidget(self.snapshot)
+        self.tabs = QTabWidget()
+        self.tabs.setMinimumHeight(310)
+        card.addWidget(self.tabs)
+        box.addWidget(self.text_once("snap_note"))
+
+    def _show_history(self, selected=None, speeds=False):
         try:
-            servers = self.history.servers()
+            entries = self.history.servers()
         except (sqlite3.Error, ValueError) as exc:
             QMessageBox.warning(self, tr("storage_error"), str(exc))
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle(tr("history_title"))
-        dialog.setStyleSheet(_qss())
-        dialog.resize(852, 500)
-        layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(22, 20, 22, 18)
-        layout.setSpacing(12)
-        chooser = QComboBox()
-        chooser.addItem(tr("this_device"), "")
-        records = {row["site"]: row for row in servers}
-        for site, info in records.items():
-            count = len(info["peers"])
-            stamp = info["updated"][:16].replace("T", " ")
-            chooser.addItem(f"{site}    ·    {tr('devices')}  {count}    ·    {tr('snap_time')}  {stamp}", site)
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        top.addWidget(QLabel(tr("choose_site")))
-        top.addWidget(chooser, 1)
-        switch = QPushButton("▾")
-        switch.setFixedSize(32, 32)
-        switch.setObjectName("lang")
-        switch.setToolTip(tr("choose_site"))
-        switch.clicked.connect(chooser.showPopup)
-        top.addWidget(switch)
-        forget = QPushButton(tr("forget"))
-        forget.setObjectName("secondary")
-        top.addWidget(forget)
-        layout.addLayout(top)
-        tabs = QTabWidget()
-        tabs.setStyleSheet("QTabWidget::pane{border:0;} QTabBar::tab{background:#2E2820;"
-                           "color:#A89C8B;padding:10px 18px;margin-right:4px;}"
-                           "QTabBar::tab:selected{color:#57B89A;border-bottom:2px solid #57B89A;}")
-        layout.addWidget(tabs)
-        note = QLabel(tr("snap_note" if servers else "history_hint"))
-        note.setWordWrap(True)
-        note.setStyleSheet("color:#A89C8B;")
-        layout.addWidget(note)
-
-        def reload_site():
-            site = chooser.currentData()
-            show_speed = tabs.currentIndex() == 1
-            while tabs.count():
-                widget = tabs.widget(0)
-                tabs.removeTab(0)
-                widget.deleteLater()
-            if site:
-                info = records[site]
-                widget = (self._peer_table(info["peers"]) if info["peers"] else
-                          QLabel(tr("empty_devices"), alignment=Qt.AlignCenter))
-                tabs.addTab(widget, tr("devices"))
-            try:
-                samples = self.history.samples(site)
-            except (sqlite3.Error, ValueError) as exc:
-                QMessageBox.warning(dialog, tr("storage_error"), str(exc))
-                samples = []
-            forget.setEnabled(bool(site or samples))
-            tabs.addTab(self._sample_table(samples, bool(site)), tr("speed_history"))
-            if show_speed:
-                tabs.setCurrentIndex(tabs.count() - 1)
-
-        def remove_record():
-            site = chooser.currentData()
-            if QMessageBox.question(dialog, tr("forget"), tr("forget_q")) != QMessageBox.Yes:
-                return
-            try:
-                self.history.forget(site)
-            except sqlite3.Error as exc:
-                QMessageBox.warning(dialog, tr("storage_error"), str(exc))
-                return
-            if site:
-                chooser.removeItem(chooser.currentIndex())
-            else:
-                reload_site()
-
-        chooser.setCurrentIndex(max(0, chooser.findData(selected)) if selected is not None
-                                else min(1, chooser.count() - 1))
-        chooser.currentIndexChanged.connect(reload_site)
-        forget.clicked.connect(remove_record)
-        reload_site()
+        self.records = {s["site"]: s for s in entries}
+        self.chooser.blockSignals(True)
+        self.chooser.clear()
+        self.chooser.addItem(tr("this_device"), "")
+        for site, data in self.records.items():
+            self.chooser.addItem(f"{site}   ·   {tr('devices')}  {len(data['peers'])}", site)
+        index = self.chooser.findData(selected) if selected is not None else min(1, len(entries))
+        self.chooser.setCurrentIndex(max(0, index))
+        self.chooser.blockSignals(False)
+        self._reload_site()
         if speeds:
-            tabs.setCurrentIndex(tabs.count() - 1)
-        dialog.exec()
-        dialog.deleteLater()
+            self.tabs.setCurrentIndex(self.tabs.count() - 1)
 
-    def _sample_table(self, samples, include_server):
-        if not samples:
-            return QLabel(tr("no_samples"), alignment=Qt.AlignCenter)
+    def _reload_site(self):
+        site = self.chooser.currentData() or ""
+        while self.tabs.count():
+            page = self.tabs.widget(0)
+            self.tabs.removeTab(0)
+            page.deleteLater()
+        if site:
+            info = self.records[site]
+            stamp = info["updated"][:19].replace("T", " ")
+            self.snapshot.setText(f"{tr('snap_time')}   {stamp}    ·    {info['server'] or tr('first')}")
+            self.tabs.addTab(self._peer_table(info["peers"]), tr("devices"))
+        else:
+            self.snapshot.setText(tr("history_hint" if not self.records else "this_device"))
+        try:
+            samples = self.history.samples(site)
+        except (sqlite3.Error, ValueError) as exc:
+            self.snapshot.setText(f"{tr('storage_error')} · {exc}")
+            samples = []
+        self.forget_btn.setEnabled(bool(site or samples))
+        self.tabs.addTab(self._sample_table(samples), tr("speed_history"))
+
+    def _peer_table(self, peers):
+        if not peers:
+            return self.text_once("empty_devices")
         page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 10, 0, 0)
-        keys = ["time", "route", "client_mbps", "first_ms"]
-        if include_server:
-            keys += ["vps_exit", "vps_mbps", "first_ms"]
-        table = QTableWidget(len(samples), len(keys))
-        table.setHorizontalHeaderLabels([tr(k) for k in keys])
-        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        table.verticalHeader().hide()
-        table.verticalHeader().setDefaultSectionSize(39)
-        table.setShowGrid(False)
-        table.setAlternatingRowColors(True)
-        table.setStyleSheet("QTableWidget{border:1px solid #433B30;} QTableWidget::item{padding:6px;}"
-                            "QHeaderView::section{background:#393227;color:#F2ECE0;padding:7px;border:0;}")
-        for i, (stamp, data) in enumerate(samples):
-            values = [stamp[:19].replace("T", " ")]
-            for sample in data:
-                if sample:
-                    values.extend((sample["ip"] or "—", str(sample["mbps"]), f"{sample['first_ms']} ms"))
-                else:
-                    values.extend(("—", "—", "—"))
-            for j, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                if j in (2, 5):
-                    item.setForeground(QColor(THEME["teal"]))
-                table.setItem(i, j, item)
-        table.resizeColumnsToContents()
-        table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        table.horizontalHeader().setStretchLastSection(True)
-        layout.addWidget(table)
-        desc = QLabel(tr("speed_detail"))
-        desc.setWordWrap(True)
-        layout.addWidget(desc)
+        col = layout_box(page, 0, 10)
+        col.setContentsMargins(0, 10, 0, 0)
+        search = QLineEdit()
+        search.setPlaceholderText(tr("search"))
+        search.setAccessibleName(tr("search"))
+        col.addWidget(search)
+        rows = []
+        for peer in peers:
+            stamp = peer.get("handshake", 0)
+            try:
+                seen = datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M") if stamp else tr("never")
+            except (ValueError, OverflowError, OSError):
+                seen = tr("never")
+            live = peer.get("live")
+            source = "both" if live and peer.get("saved") else "live" if live else "saved"
+            traffic = (f"{peer.get('rx',0)/1048576:.1f} / {peer.get('tx',0)/1048576:.1f} MiB"
+                       if live else "—")
+            rows.append((peer["name"] or tr("unnamed"), ", ".join(peer["routes"]), seen, traffic, tr(source)))
+        table = data_table([tr(k) for k in ("device", "address", "seen", "traffic", "state")], rows)
+        table.setSortingEnabled(True)
+        table.sortItems(0, Qt.AscendingOrder)
+
+        def filter_rows(value):
+            for i in range(table.rowCount()):
+                table.setRowHidden(i, not any(value.casefold() in table.item(i, j).text().casefold()
+                                               for j in (0, 1)))
+        search.textChanged.connect(filter_rows)
+        table.horizontalHeader().sortIndicatorChanged.connect(lambda *_: filter_rows(search.text()))
+        col.addWidget(table)
+        col.addWidget(label(tr("inventory_hint"), "caption", True))
         return page
 
+    def _sample_table(self, samples):
+        if not samples:
+            return self.text_once("no_samples")
+        rows = []
+        for stamp, data in samples:
+            for i, sample in enumerate(data):
+                kind = tr("scope_vps" if i else "scope_local")
+                rows.append((stamp[:19].replace("T", " "), kind, *self._metrics(sample)))
+        page = QWidget()
+        box = layout_box(page, 0, 8)
+        box.setContentsMargins(0, 10, 0, 0)
+        box.addWidget(data_table([tr(k) for k in ("time", "route_test_label", "route", "single",
+                                                  "parallel", "transfer", "first_ms")], rows))
+        box.addWidget(self.text_once("test_unit"))
+        return page
+
+    @staticmethod
+    def _metrics(sample):
+        if not sample:
+            return (tr("failed_sample"), "—", "—", "—", "—")
+        return (sample["ip"] or "—", *(str(sample[k]) if sample.get(k) is not None else "—"
+                  for k in ("mbps", "parallel", "transfer", "first_ms")))
+
+    def _forget(self):
+        if QMessageBox.question(self, tr("forget"), tr("forget_q")) == QMessageBox.Yes:
+            try:
+                self.history.forget(self.chooser.currentData())
+                self._show_history()
+            except sqlite3.Error as exc:
+                QMessageBox.warning(self, tr("storage_error"), str(exc))
+
     def _devices(self):
-        self._history(self._site())
+        self._navigate(self.STEP_HISTORY, self._site())
+
+    def _build_speed(self):
+        box = self.sections[4]
+        card = panel(box)
+        self.mode = QComboBox()
+        self.mode.addItems(["", ""])
+        self.mode.setCurrentIndex(1)
+        card.addWidget(self.field("test_mode", self.mode))
+        card.addWidget(self.text_once("speed_tip"))
+        self.local_test = self.button("route_test", lambda: self._speed(True), "primary")
+        self.speed_btn = self.button("pair_test", lambda: self._speed(False))
+        card.addWidget(WrapRow(self.local_test, self.speed_btn))
+        self.speed_status = label("", "caption", True)
+        card.addWidget(self.speed_status)
+        self.results = panel(box)
+        tools = panel(box)
+        tools.addWidget(self.text_once("mtu_note"))
+        self.copy_mtu = QComboBox()
+        self.copy_mtu.addItems(["1380", "1280", "1420"])
+        self.copy_mtu.setAccessibleName("MTU")
+        tools.addWidget(WrapRow(self.copy_mtu, self.button("choose_copy", self._copy_profile),
+                                ratios=[1, 2]))
+
+    def _copy_profile(self):
+        path, _ = QFileDialog.getOpenFileName(self, tr("choose_profile"),
+                                              str(Path.home() / "Desktop"), tr("dlg_wg_conf"))
+        if not path:
+            return
+        try:
+            new_path = mtu_copy(path, self.copy_mtu.currentText())
+            QMessageBox.information(self, tr("copy_saved"), f"{new_path}\n\n{tr('mtu_note')}")
+            _reveal_in_file_manager(new_path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, tr("error"), str(exc))
 
     def _speed(self, local_only=False):
-        prompt = tr("local_prompt" if local_only else "speed_prompt")
-        if QMessageBox.question(self, tr("speed"), prompt) != QMessageBox.Yes:
+        if self.busy or (not local_only and not self.connected):
             return
-        self.status_label.setText(tr("running_local" if local_only else "speed_running"))
-        self._set_buttons_enabled(False)
+        detailed = self.mode.currentIndex() == 1
+        question = tr("local_prompt" if local_only else "speed_prompt").replace("5 MB", "10 MB" if detailed else "5 MB")
+        if QMessageBox.question(self, tr("speed"), question) != QMessageBox.Yes:
+            return
         self._sample_site = "" if local_only else self._site()
         config = None if local_only else self._gather_config(True)
-        self._worker = QueryWorker(config, self, measure)
+        self._set_buttons_enabled(False)
+        self.speed_status.setText(tr("running_local" if local_only else "speed_running"))
+        self._worker = QueryWorker(config, self, lambda cfg: measure(cfg, detailed))
         self._worker.result.connect(self._speed_finished)
         self._worker.finished.connect(self._worker.deleteLater)
         self._worker.start()
 
     def _speed_finished(self, result, error):
         self._set_buttons_enabled(True)
-        self.status_label.setText(tr("speed_done"))
+        self.speed_status.setText(error or tr("speed_done"))
         if error:
-            QMessageBox.warning(self, tr("speed"), error)
             return
-        site = self._sample_site
-        lines = [site] if site else []
-        for key, (value, detail) in zip(("local_speed", "remote_speed"), result):
-            if value:
-                route = " · ".join(x for x in (value["ip"], value["colo"]) if x) or "—"
-                sample = (f"{value['mbps']} Mbps   ·   {tr('first_ms')} {value['first_ms']} ms"
-                          f"\n{tr('route')}   {route}")
-            else:
-                sample = f"{tr('failed_sample')} ({detail})"
-            lines.append(f"{tr(key)}\n{sample}")
-        if site:
-            local, remote = [v for v, _ in result]
+        self.result = result
+        self.last_test = self._sample_site
+        if any(value for value, _ in result):
+            try:
+                if self.last_test and not any(s["site"] == self.last_test for s in self.history.servers()):
+                    self._remember()
+                self.history.add_sample(self.last_test, result)
+            except (ValueError, sqlite3.Error):
+                self.speed_status.setText(tr("storage_error"))
+        self._render_speed()
+
+    def _render_speed(self):
+        while self.results.count():
+            w = self.results.takeAt(0).widget()
+            w.hide()
+            w.deleteLater()
+        add = self.results.addWidget
+        if self.result:
+            add(label(self.last_test or tr("scope_local"), "heading", True))
+            for i, (sample, error) in enumerate(self.result):
+                kind = tr("scope_vps" if i else "scope_local")
+                if not sample:
+                    add(label(f"{kind} · {tr('failed_sample')} · {error}", "alert", True))
+                    continue
+                ip, single, parallel, transfer, wait = self._metrics(sample)
+                add(label(f"{kind}   ·   {ip}   {sample['colo']}", "caption", True))
+                values = [("single", single), ("first_ms", wait)]
+                if "parallel" in sample:
+                    values[1:1] = [("parallel", parallel), ("transfer", transfer)]
+                tiles = []
+                for key, number in values:
+                    tile = QWidget()
+                    box = layout_box(tile, 0, 3)
+                    box.addWidget(label(tr(key), "caption", True))
+                    box.addWidget(label(number, "value", True))
+                    tiles.append(tile)
+                add(WrapRow(*tiles, threshold=110 * len(tiles)))
+            add(self.text_once("test_unit"))
+            local = self.result[0][0]
+            remote = self.result[1][0] if len(self.result) > 1 else None
             if local and remote:
                 if local["ip"] and remote["ip"]:
-                    lines.append(tr("same_exit" if local["ip"] == remote["ip"] else "diff_exit"))
+                    add(self.text_once("same_exit" if local["ip"] == remote["ip"] else "diff_exit"))
                 a, b = local["mbps"], remote["mbps"]
                 if max(a, b) > min(a, b) * 1.35:
-                    lines.append(tr("slow_path" if a < b else "slow_vps"))
-        try:
-            previous = self.history.samples(site)
-            if previous:
-                stamp, data = previous[0]
-                prior = " / ".join(f"{d['mbps']} Mbps" if d else "—" for d in data)
-                lines.append(f"{tr('previous')}   {stamp[:16].replace('T', ' ')}   {prior}")
-            if any(value for value, _ in result):
-                if site:
-                    self._remember()
-                self.history.add_sample(site, result)
-        except (ValueError, sqlite3.Error):
-            lines.append(tr("storage_error"))
-        lines.append(tr("compare"))
-        box = QMessageBox(self)
-        box.setTextFormat(Qt.PlainText)
-        box.setWindowTitle(tr("speed"))
-        box.setText("\n\n".join(lines))
-        box.setStandardButtons(QMessageBox.Ok)
-        show_history = box.addButton(tr("speed_history"), QMessageBox.ActionRole)
-        box.exec()
-        if box.clickedButton() == show_history:
-            self._history(site, True)
-
-    def _navigate(self, index: int):
-        if self.stack.is_animating():
-            return
-        # The slide transition is itself the page's entrance; we deliberately do
-        # NOT run the opacity stagger here (effect + motion = cached-pixmap glitch).
-        self.stack.slide_to(index)
-        self.stepper.set_step(index)
-        self._fit_to_page(index)
-
-    def _on_locked_step(self, index: int):
-        """User clicked a step that isn't unlocked yet — guide them to connect."""
-        self.status_label.setText(tr("status_connect_first"))
-        if self.stack.currentIndex() != self.STEP_CONNECT:
-            self._navigate(self.STEP_CONNECT)
+                    add(self.text_once("slow_path" if a < b else "slow_vps"))
+            if local and (local.get("parallel") or 0) > local["mbps"] * 1.25:
+                add(self.text_once("parallel_hint"))
+            add(self.text_once("compare_hint"))
         else:
-            self._flash_card_error()
+            add(self.text_once("empty_speed"))
+        view = Button(tr("speed_history"))
+        add(view)
+        view.clicked.connect(
+            lambda: self._navigate(self.STEP_HISTORY, self.last_test, True))
 
-    def _fit_to_page(self, index: int, animate: bool = True):
-        """Size the window height to the target step's content (no dead space)."""
-        if getattr(self, "_chrome_h", None) is None:
-            return
-        page = self.stack.widget(index)
-        content = max(page.sizeHint().height(), page.minimumSizeHint().height())
-        target = max(self.minimumHeight(), self._chrome_h + content)
-        if not animate:
-            self.resize(self.width(), target)
-            return
-        self._resize_anim = QPropertyAnimation(self, b"size", self)
-        self._resize_anim.setDuration(self.stack.DURATION)
-        self._resize_anim.setStartValue(self.size())
-        self._resize_anim.setEndValue(QSize(self.width(), target))
-        self._resize_anim.setEasingCurve(_premium_ease())
-        self._resize_anim.start()
 
-    def _stagger_page_in(self, index: int):
-        """Fade a stationary page's cards up in sequence — used for the initial
-        reveal so nothing appears statically on first paint."""
-        page = self.stack.widget(index)
-        cards = [c for c in page.findChildren(QFrame) if c.objectName() == "card"]
-        self._entry_anims = []
-        for i, core in enumerate(cards):
-            eff = core.graphicsEffect()
-            if not isinstance(eff, QGraphicsOpacityEffect):
-                continue
-            eff.setEnabled(True)
-            eff.setOpacity(0.0)
-            anim = QPropertyAnimation(eff, b"opacity", self)
-            anim.setDuration(480)
-            anim.setStartValue(0.0)
-            anim.setEndValue(1.0)
-            anim.setEasingCurve(_premium_ease())
-            anim.finished.connect(lambda e=eff: e.setEnabled(False))
-            self._entry_anims.append(anim)
-            QTimer.singleShot(50 + i * 95, anim.start)
-
-    # ==================================================================
-    # SSH status indicator
-    # ==================================================================
-    def _set_ssh_state(self, state: int, hint: str = ""):
-        colors = {
-            self.SSH_UNTESTED: THEME["text_mute"],
-            self.SSH_SUCCESS: THEME["teal"],
-            self.SSH_FAILURE: THEME["red"],
-            self.SSH_BUSY: THEME["amber"],
-        }
-        self.ssh_dot.setStyleSheet(f"background: {colors[state]}; border-radius: 4px;")
-        self.ssh_hint.setText(hint)
-        self._set_footer(state)
-
-    def _set_footer(self, state: int):
-        """Footer indicator reflects live SSH connection state."""
-        self._footer_state = state
-        if state == self.SSH_SUCCESS:
-            color, key = THEME["teal"], "footer_connected"
-        elif state == self.SSH_BUSY:
-            color, key = THEME["amber"], "footer_connecting"
-        else:  # untested or failed → not connected
-            color, key = THEME["text_mute"], "footer_disconnected"
-        self.footer_dot.setStyleSheet(f"background: {color}; border-radius: 4px;")
-        self.footer_label.setText(tr(key))
-
-    # --- connect button visual states ---
-    def _connect_btn_idle(self):
-        self.connect_btn.setObjectName("primary")
-        self.connect_btn.setStyleSheet("")
-        self.connect_btn.setText(tr("connect"))
-        # re-polish so the #primary QSS reapplies after an inline override
-        self.connect_btn.style().unpolish(self.connect_btn)
-        self.connect_btn.style().polish(self.connect_btn)
-
-    def _connect_btn_success(self):
-        t = THEME
-        self.connect_btn.setStyleSheet(
-            f"background: {t['teal']}; color: {t['teal_ink']}; border: none;"
-            f"border-radius: 9px; font-size: 13px; font-weight: 600; padding: 10px 24px;")
-        self.connect_btn.setText(tr("connected"))
-
-    def _connect_btn_failed(self):
-        t = THEME
-        self.connect_btn.setStyleSheet(
-            f"background: {t['red']}; color: {t['red_ink']}; border: none;"
-            f"border-radius: 9px; font-size: 13px; font-weight: 600; padding: 10px 24px;")
-        self.connect_btn.setText(tr("connect_failed"))
-
-    def _flash_card_error(self):
-        self.conn_card.setProperty("error", True)
-        self.conn_card.style().unpolish(self.conn_card)
-        self.conn_card.style().polish(self.conn_card)
-        QTimer.singleShot(900, self._clear_card_error)
-
-    def _clear_card_error(self):
-        self.conn_card.setProperty("error", False)
-        self.conn_card.style().unpolish(self.conn_card)
-        self.conn_card.style().polish(self.conn_card)
-
-    # ==================================================================
-    # Language
-    # ==================================================================
-    def _toggle_language(self):
-        # Read the live module value (a plain `from i18n import LANG` would be a
-        # stale copy frozen at import time, so toggling could never switch back).
-        new_lang = "zh" if i18n.LANG == "en" else "en"
-        set_lang(new_lang)
-        self.lang_btn.setText(tr("lang_label"))
-        self._retranslate()
-
-    def _retranslate(self):
-        self.title_label.setText(tr("app_title"))
-        self.subtitle_label.setText(tr("app_subtitle"))
-        self.stepper.set_labels([tr("step_connect"), tr("step_configure"), tr("step_deploy")])
-
-        self.history_btn.setText(tr("history"))
-        self.local_test.setText(tr("this_device"))
-        self.conn_section_title.setText(tr("vps_connection").upper())
-        self.host_label.setText(tr("host_ip"))
-        self.host_input.setPlaceholderText(tr("placeholder_host"))
-        self.pu_label.setText(tr("ssh_port") + " / " + tr("username"))
-        self.auth_label.setText(tr("auth_method"))
-        self.auth_combo.blockSignals(True)
-        idx = self.auth_combo.currentIndex()
-        self.auth_combo.clear()
-        self.auth_combo.addItems([tr("auth_password"), tr("auth_key")])
-        self.auth_combo.setCurrentIndex(idx)
-        self.auth_combo.blockSignals(False)
-        self.pwd_label.setText(tr("password"))
-        self.password_input.setPlaceholderText(tr("placeholder_password"))
-        self.key_label.setText(tr("ssh_key"))
-        self.key_input.setPlaceholderText(tr("placeholder_key"))
-        self.key_browse_btn.setText(tr("browse"))
-        self.connect_btn.setText(tr("connect"))
-
-        self.wg_section_title.setText(tr("wg_settings").upper())
-        self.wg_port_label.setText(tr("listen_port"))
-        self.subnet_label.setText(tr("vpn_subnet"))
-        self.server_label.setText(tr("server_addr"))
-        self.client_addr_label.setText(tr("client_addr"))
-        self.dns_label.setText(tr("dns"))
-        self.allowed_label.setText(tr("allowed_ips"))
-        self.client_section_title.setText(tr("client_section").upper())
-        self.client_name_label.setText(tr("client_name"))
-        self.output_label.setText(tr("output"))
-        self.out_browse_btn.setText(tr("browse"))
-        self._device_labels()
-
-        self.open_finder_btn.setText(tr("show_finder"))
-        self.clear_log_btn.setText(tr("clear_log"))
-        self.status_label.setText(tr("connect_note" if self.connected else "status_ready"))
-        self.help_btn.setToolTip(tr("help_tooltip"))
-        self._set_footer(getattr(self, "_footer_state", self.SSH_UNTESTED))
-
-    # ==================================================================
-    # Helpers
-    # ==================================================================
     def _log(self, text: str):
         self.log_view.appendPlainText(text)
         sb = self.log_view.verticalScrollBar()
@@ -1695,21 +703,6 @@ class MainWindow(QMainWindow):
             output_path=self.output_path_input.text(),
         )
 
-    def _set_buttons_enabled(self, enabled: bool):
-        self.busy = not enabled
-        self.stepper.setEnabled(enabled)
-        for w in (
-            self.history_btn, self.local_test, self.auto, self.refresh_btn, self.settings_btn, self.speed_btn, self.out_browse_btn,
-            self.devices_btn, self.connect_btn, self.deploy_btn, self.host_input, self.port_input,
-            self.username_input, self.auth_combo, self.password_input,
-            self.key_input, self.key_browse_btn, self.wg_port_input,
-            self.client_name_input, self.subnet_input, self.server_addr_input,
-            self.client_addr_input, self.dns_input, self.allowed_ips_input,
-            self.output_path_input,
-        ):
-            w.setEnabled(enabled)
-        self._preview()
-
     def _validate_inputs(self, connection_only=False) -> Optional[str]:
         try:
             config = self._gather_config(connection_only)
@@ -1717,17 +710,6 @@ class MainWindow(QMainWindow):
             return str(e)
         errors = config.validate(connection_only)
         return errors[0] if errors else None
-
-    # ==================================================================
-    # Slots
-    # ==================================================================
-    def _on_auth_changed(self, index: int):
-        is_password = index == 0
-        self.password_input.setVisible(is_password)
-        self.pwd_label.setVisible(is_password)
-        self.key_input.setVisible(not is_password)
-        self.key_browse_btn.setVisible(not is_password)
-        self.key_label.setVisible(not is_password)
 
     def _browse_key(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -1749,11 +731,102 @@ class MainWindow(QMainWindow):
         self.output_path_input.setText(str(path))
         self.output_path_input.setToolTip(str(path))
 
+    def _navigate(self, index, selected=None, speeds=False):
+        if index == self.STEP_CONFIGURE and not self.connected:
+            index = self.STEP_CONNECT
+        if index == self.STEP_CONNECT:
+            self._recent_servers()
+        if index == self.STEP_HISTORY:
+            if selected is None and self.connected:
+                selected = self._site()
+            self._show_history(selected, speeds)
+        self.stack.setCurrentIndex(index)
+        self.stepper.buttons[index].setChecked(True)
+        self.stack.currentWidget().verticalScrollBar().setValue(0)
+
+    def _toggle_language(self):
+        set_lang("zh" if i18n.LANG == "en" else "en")
+        if self.persist_preferences:
+            QSettings().setValue("preferences/language", i18n.LANG)
+        self._retranslate()
+
+    def _retranslate(self):
+        for setter, key in self.bindings:
+            setter(tr(key))
+        self.lang_btn.setText("English" if i18n.LANG == "zh" else "简体中文")
+        for i, key in enumerate(("auth_password", "auth_key")):
+            self.auth_combo.setItemText(i, tr(key))
+        for i, key in enumerate(("quick", "detailed")):
+            self.mode.setItemText(i, tr(key))
+        self.mtu_input.setItemText(0, tr("default_mtu"))
+        self.speed_status.setText(self._site() if self.connected else tr("locked_tip_speed"))
+        self.speed_btn.setEnabled(self.connected and not self.busy)
+        self._device_labels()
+        self._render_speed()
+        if self.stack.currentIndex() == self.STEP_HISTORY:
+            self._show_history(self.chooser.currentData(), self.tabs.currentIndex() == 1)
+        self.stepper.set_max_enabled(self.stepper._max_enabled)
+        for row in self.findChildren(WrapRow):
+            row.reflow()
+
+    def _device_labels(self):
+        existing = self.info["existing"]
+        self.node.setText(self.host_input.text().strip() + "   ·   " + (self.info.get("server") or tr("first")))
+        self.devices_btn.setText(f"{tr('devices')}  {len(self.info['peers'])}")
+        self.deploy_btn.setText(tr("new_device" if existing else "deploy_vpn"))
+        self.options_hint.setText(tr("read_only" if existing else "network_edit"))
+        warning = self.info["blocked"] or ("" if self.info["forwarding"] else tr("forward_off"))
+        self.health.setText(warning)
+        self.health.setVisible(bool(warning))
+        self._preview()
+
+    def _open_help(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("help_title"))
+        dialog.resize(590, 525)
+        col = layout_box(dialog, 22, 16)
+        col.addWidget(self.text_once("help_title", "title"))
+        browser = QTextBrowser()
+        browser.setPlainText("\n\n".join(tr(k) for k in
+            ("guide_connect", "guide_add", "guide_snap", "speed_tip", "mtu_note", "guide_key")))
+        col.addWidget(browser)
+        done = Button(tr("help_got_it"), "primary")
+        done.clicked.connect(dialog.accept)
+        col.addWidget(done)
+        dialog.exec()
+        dialog.deleteLater()
+
+    @staticmethod
+    def text_once(key, role="caption"):
+        return label(tr(key), role, True)
+
+    def _on_auth_changed(self, index):
+        self.password_group.setVisible(index == 0)
+        self.key_group.setVisible(index == 1)
+
+    def _set_buttons_enabled(self, enabled):
+        self.busy = not enabled
+        if enabled:
+            self.setWindowTitle("Urban’s Cannon  ·  " + APP_VERSION)
+        self.recent_panel.setEnabled(enabled)
+        self.stepper.setEnabled(enabled)
+        self.status.setVisible(not enabled and self.stack.currentIndex() == self.STEP_CONNECT)
+        for field in (self.host_input, self.port_input, self.username_input, self.auth_combo,
+                      self.key_input, self.password_input, self.key_browse_btn, self.connect_btn,
+                      self.client_addr_input, self.client_name_input, self.auto, self.out_browse_btn,
+                      self.output_path_input, self.settings_btn, self.refresh_btn, self.devices_btn,
+                      self.mode, self.local_test):
+            field.setEnabled(enabled)
+        self.speed_btn.setEnabled(enabled and self.connected)
+        self._preview()
+
     def _invalidate(self):
         self.connected = False
         self.host_key = None
         self.stepper.set_max_enabled(self.STEP_CONNECT)
-        self._set_ssh_state(self.SSH_UNTESTED)
+        self.speed_btn.setEnabled(False)
+        self.speed_status.setText(tr("locked_tip_speed"))
+        self.status_label.hide()
         self._preview()
 
     def _on_connect(self):
@@ -1763,14 +836,23 @@ class MainWindow(QMainWindow):
         self._query(True)
 
     def _query(self, refresh):
+        if self.busy:
+            return
         error = self._validate_inputs(True)
         if error:
-            QMessageBox.warning(self, tr("error"), error)
+            self.status_label.setText(error)
+            self.status_label.show()
+            return
+        try:
+            self._site()
+        except (UnicodeError, ValueError) as exc:
+            self.status_label.setText(str(exc))
+            self.status_label.show()
             return
         self._set_buttons_enabled(False)
         self.connect_btn.setText(tr("connecting"))
-        self._set_ssh_state(self.SSH_BUSY, tr("status_connecting"))
-        self.status_label.setText(tr("status_connecting"))
+        self.status_label.hide()
+        self.refresh_btn.setText(tr("working"))
         self._refreshing = refresh
         self._worker = QueryWorker(self._gather_config(True), self)
         self._worker.result.connect(self._on_connect_finished)
@@ -1780,19 +862,23 @@ class MainWindow(QMainWindow):
     def _on_connect_finished(self, info, error):
         self.connected = not error
         self._set_buttons_enabled(True)
-        self._connect_btn_idle()
+        self.connect_btn.setText(tr("connect_action"))
+        self.refresh_btn.setText(tr("refresh"))
         if error:
-            self._set_ssh_state(self.SSH_FAILURE, tr("connect_failed"))
-            self.status_label.setText(tr("status_ssh_fail"))
-            self.stepper.set_max_enabled(self.STEP_CONNECT)
-            if self._refreshing:
-                self._navigate(self.STEP_CONNECT)
-            QMessageBox.warning(self, tr("error"), error)
+            self._invalidate()
+            self._navigate(self.STEP_CONNECT)
+            self.status_label.setText(error)
+            self.status_label.show()
             return
+        self.speed_status.setText(self._site())
+        if self.last_test and self.last_test != self._site():
+            self.result = []
+            self.last_test = ""
+            self._render_speed()
         self.host_key = self._worker.config.host_key
         self.info = info
         self._remember()
-        self._log(f"{len(info['peers'])} devices · {info['server'] or tr('first')}")
+        self._log(f"{self._site()} · {tr('devices')} {len(info['peers'])} · {info['server'] or tr('first')}")
         if info["existing"] or not self._refreshing:
             addr = info["server"] or "10.8.0.1/24"
             self.server_addr_input.setText(addr)
@@ -1805,13 +891,8 @@ class MainWindow(QMainWindow):
             self.client_name_input.clear()
             self._update_output_path("")
         self._device_labels()
-        self._set_ssh_state(self.SSH_SUCCESS, tr("connect_note"))
-        self.status_label.setText(tr("connect_note"))
         self.stepper.set_max_enabled(self.STEP_CONFIGURE)
-        if not self._refreshing:
-            self._navigate(self.STEP_CONFIGURE)
-        else:
-            self._fit_to_page(self.stack.currentIndex())
+        self._navigate(self.STEP_CONFIGURE)
 
     def _on_deploy(self):
         if not self.connected or self.busy:
@@ -1821,15 +902,15 @@ class MainWindow(QMainWindow):
         if error:
             QMessageBox.warning(self, tr("error"), error)
             self._log(f"{tr('log_error_prefix')}{error}")
-            self.status_label.setText(tr("status_validation_failed"))
+            self.log_summary.setText(tr("status_validation_failed"))
             return
         self._log(tr("log_separator"))
-        self._log(tr("log_deploy_start"))
+        self._log(f"{self._site()} · {tr('log_deploy_start')}")
         self._log(tr("log_separator"))
         self._set_buttons_enabled(False)
         self.open_finder_btn.setEnabled(False)
-        self.status_label.setText(tr("status_deploying"))
-        self.stepper.set_max_enabled(self.STEP_DEPLOY)   # unlock Deploy
+        self.log_summary.setText(tr("status_deploying"))
+        self.stepper.set_max_enabled(self.STEP_DEPLOY)
         self._navigate(self.STEP_DEPLOY)
         config = self._gather_config()
         self._worker = DeployWorker(config, self)
@@ -1855,12 +936,12 @@ class MainWindow(QMainWindow):
             self._remember()
             self.open_finder_btn.setEnabled(True)
             _reveal_in_file_manager(output_path)
-            self.status_label.setText(tr("status_deploy_ok"))
+            self.log_summary.setText(tr("status_deploy_ok"))
         else:
             self._log(f"{tr('log_error_prefix')}{message}")
             self._log("")
             self._log(tr("log_troubleshooting"))
-            self.status_label.setText(tr("status_deploy_fail"))
+            self.log_summary.setText(tr("status_deploy_fail"))
 
     def _on_open_finder(self):
         if self._last_output_path and os.path.exists(self._last_output_path):
@@ -1870,3 +951,4 @@ class MainWindow(QMainWindow):
 
     def _on_clear_log(self):
         self.log_view.clear()
+        self.log_summary.clear()

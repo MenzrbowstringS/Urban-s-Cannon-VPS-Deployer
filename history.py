@@ -56,7 +56,7 @@ class History:
 
     def add_sample(self, site, results):
         # Never persist raw exceptions, credentials or HTTP bodies.
-        data = [{k: value[k] for k in ("ip", "colo", "mbps", "first_ms")} if value else None
+        data = [{k: value[k] for k in ("ip", "colo", "mbps", "first_ms", "parallel", "transfer") if k in value} if value else None
                 for value, error in results]
         with self.db:
             self.db.execute("INSERT INTO samples(site,recorded,data) VALUES (?,?,?)",

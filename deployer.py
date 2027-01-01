@@ -165,15 +165,16 @@ def server_info(config):
         return _request(client, {"action": "inspect"})["info"]
 
 
-def measure(config):
+def measure(config, detailed=False):
     """Run independent samples. The computer may already be using a VPN."""
     def remote():
         with closing(_create_ssh_client(config)) as client:
-            return _request(client, {"action": "speed"})["speed"]
+            return _request(client, {"action": "speed", "detailed": detailed})["speed"]
 
     # Sequential samples avoid competing for the same VPS when the VPN is active.
     values = []
-    for job in ([server_agent.download_speed, remote] if config else [server_agent.download_speed]):
+    local = lambda: server_agent.download_speed(detailed)
+    for job in ([local, remote] if config else [local]):
         try:
             values.append((job(), ""))
         except Exception as exc:
@@ -252,4 +253,37 @@ def deploy_wireguard(config: DeployConfig, log_callback: Optional[Callable[[str]
             log(f"Deployment unconfirmed. Keep {path} and refresh devices before retrying.")
         raise
     log(f"Saved {path}. Allow UDP {config.wg_listen_port} in your cloud firewall.")
+    return str(path)
+
+
+def mtu_copy(source, mtu):
+    """Create a separate local A/B profile for the same device. Never alter keys."""
+    import re
+    src = Path(source)
+    if str(mtu) not in ("1280", "1380", "1420") or src.suffix.lower() != ".conf":
+        raise ValueError("Choose a WireGuard .conf and a supported MTU.")
+    if src.stat().st_size > 1_000_000:
+        raise ValueError("Unexpected profile size.")
+    text = src.read_text(encoding="utf-8-sig")
+    parts = re.split(r"(?im)^\s*\[peer\]\s*$", text)
+    if (len(parts) != 2 or not re.search(r"(?im)^\s*\[interface\]\s*$", parts[0])
+            or not re.search(r"(?im)^\s*PrivateKey\s*=", parts[0])
+            or not re.search(r"(?im)^\s*Endpoint\s*=", parts[1])
+            or re.search(r"(?im)^\s*(PreUp|PostUp|PreDown|PostDown|SaveConfig)\s*=", text)):
+        raise ValueError("Expected a single-peer client profile without scripts.")
+    field = f"MTU = {mtu}"
+    if re.search(r"(?im)^[ \t]*MTU[ \t]*=", parts[0]):
+        text = re.sub(r"(?im)^[ \t]*MTU[ \t]*=.*$", field, text)
+    else:
+        text = re.sub(r"(?im)^(\s*\[interface\])", lambda m: m[1] + "\n" + field, text, count=1)
+    config = DeployConfig("local", output_path=str(src.with_name(f"wg-mtu{mtu}.conf")))
+    path, fd = _reserve_output(config)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
     return str(path)
