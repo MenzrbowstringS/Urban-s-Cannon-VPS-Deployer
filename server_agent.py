@@ -1,0 +1,290 @@
+"""Shared allocation rules and short-lived SSH helper. Standard library only."""
+import base64
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+CONF = Path("/etc/wireguard/wg0.conf")
+FORWARD = Path("/proc/sys/net/ipv4/ip_forward")
+UNIT = "wg-quick@wg0"
+LOCK = "/run/urbans-cannon-wg0.lock"
+
+
+def run(*args, data=None, timeout=20):
+    # Never include command input, configuration text or private keys in errors.
+    result = subprocess.run(args, input=data, text=True, capture_output=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError(f"{args[0]} {args[1]} failed (exit {result.returncode})")
+    return result.stdout.strip()
+
+
+def next_address(server, peers, requested=""):
+    """Find a free host without enumerating even very large routed ranges."""
+    iface = ipaddress.IPv4Interface(server)
+    net = iface.network
+    start, end = int(net.network_address) + 1, int(net.broadcast_address) - 1
+    if not start <= int(iface.ip) <= end:
+        raise ValueError("Invalid server address or subnet.")
+    used = [(int(iface.ip), int(iface.ip))]
+    for peer in peers:
+        for cidr in peer["routes"]:
+            route = ipaddress.ip_network(cidr, strict=False)
+            if route.version == 4 and route.overlaps(net):
+                used.append((int(route.network_address), int(route.broadcast_address)))
+    if requested:
+        addr = ipaddress.IPv4Interface(requested)
+        if not requested.endswith("/32") or not start <= int(addr.ip) <= end:
+            raise ValueError("Choose a host /32 inside the VPN subnet.")
+        if any(lo <= int(addr.ip) <= hi for lo, hi in used):
+            raise ValueError("This IP is already reserved. Refresh devices or select Auto.")
+        return str(addr)
+    for lo, hi in sorted(used):
+        if lo > start:
+            break
+        start = max(start, hi + 1)
+    return f"{ipaddress.IPv4Address(start)}/32" if start <= end else ""
+
+
+def validate_name(name, peers):
+    if not re.fullmatch(r"[\w-][\w. -]{0,62}", name) or name.endswith((".", " ")):
+        raise ValueError("Use 1–63 letters, digits, spaces, dots, hyphens or underscores.")
+    if any(p["name"].casefold() == name.casefold() for p in peers):
+        raise ValueError("Device name already exists. Choose a unique name.")
+
+
+def parse_config(text):
+    interface = {}
+    entries = []
+    current = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("#") and current is not None and current is not interface:
+            if "publickey" not in current and line[1:].strip():
+                current.setdefault("name", line[1:].strip())
+            continue
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.lower() == "[interface]" and current is None:
+            current = interface
+        elif line.lower() == "[peer]" and current is not None:
+            current = {}
+            entries.append(current)
+        elif "=" in line and current is not None:
+            key, value = (s.strip() for s in line.split("=", 1))
+            key = key.lower()
+            if key in ("allowedips", "address"):
+                current.setdefault(key, []).extend(x.strip() for x in value.split(",") if x.strip())
+            elif key in ("listenport", "publickey", "privatekey", "saveconfig"):
+                current[key] = value
+        else:
+            raise ValueError("Unexpected wg0.conf syntax. Review the file before deploying.")
+    addresses = [s for s in interface.get("address", []) if ":" not in s]
+    if len(addresses) != 1 or not interface.get("privatekey") or not interface.get("listenport"):
+        raise ValueError("Expected one IPv4 Address, ListenPort and PrivateKey in wg0.conf.")
+    peers = {}
+    for item in entries:
+        key = item.get("publickey")
+        if not key or key in peers:
+            raise ValueError("Missing or duplicate peer public key in wg0.conf.")
+        peers[key] = dict(name=item.get("name", ""), routes=item.get("allowedips", []),
+                          saved=True, live=False, handshake=0, rx=0, tx=0)
+    return interface, addresses[0], peers
+
+
+def merge_live(peers, allowed, handshakes, transfers):
+    for line in allowed.splitlines():
+        key, *routes = line.replace(",", " ").split()
+        peer = peers.setdefault(key, dict(name="", routes=[], saved=False,
+                                          handshake=0, rx=0, tx=0))
+        peer["live"] = True
+        peer["routes"] = sorted(set(peer["routes"]).union(routes) - {"(none)"})
+    for line in handshakes.splitlines():
+        key, stamp = line.split()
+        if key in peers:
+            peers[key]["handshake"] = int(stamp)
+    for line in transfers.splitlines():
+        key, rx, tx = line.split()
+        if key in peers:
+            peers[key].update(rx=int(rx), tx=int(tx))
+
+
+def inspect():
+    if CONF.is_symlink():
+        raise ValueError("wg0.conf is a symlink. Verify the server configuration manually.")
+    live = Path("/sys/class/net/wg0").exists()
+    info = dict(existing=CONF.exists(), live=live, forwarding=FORWARD.read_text().strip() == "1",
+                peers=[], mtu="", server="", port=0, blocked="")
+    if not info["existing"]:
+        if live:
+            raise ValueError("Live wg0 without wg0.conf. Refusing to replace it.")
+        return info
+    interface, server, peers = parse_config(CONF.read_text())
+    server = str(ipaddress.IPv4Interface(server))
+    info.update(server=server, port=int(interface["listenport"]))
+    if interface.get("saveconfig", "").lower() == "true":
+        info["blocked"] = "SaveConfig=true can erase device names. Review wg0.conf first."
+    if live:
+        merge_live(peers, *(run("wg", "show", "wg0", field)
+                            for field in ("allowed-ips", "latest-handshakes", "transfer")))
+        info["mtu"] = Path("/sys/class/net/wg0/mtu").read_text().strip()
+        actual = run("wg", "show", "wg0", "public-key")
+        configured = run("wg", "pubkey", data=interface["privatekey"] + "\n")
+        addresses = run("ip", "-o", "-4", "addr", "show", "dev", "wg0").split()
+        if (actual != configured or int(run("wg", "show", "wg0", "listen-port")) != info["port"]
+                or server not in addresses):
+            info["blocked"] = "Live interface and wg0.conf disagree. Check port, address and keys."
+    else:
+        info["blocked"] = "wg0 is down. Start wg-quick@wg0 and refresh."
+    info["peers"] = list(peers.values())
+    next_address(server, info["peers"])  # Validate routes before exposing the inventory.
+    return info
+
+
+def plan(info, request):
+    if request.get("expected") is not None and info["existing"] != request["expected"]:
+        raise ValueError("Server configuration appeared or disappeared. Reconnect first.")
+    if info["blocked"]:
+        raise ValueError(info["blocked"])
+    if info["existing"] and (info["server"], info["port"]) != (request["server"], request["port"]):
+        raise ValueError("Server settings changed. Reconnect before deploying.")
+    validate_name(request["name"], info["peers"])
+    if not 1 <= int(request["port"]) <= 65535:
+        raise ValueError("Invalid listen port.")
+    addr = next_address(request["server"], info["peers"], request["address"])
+    if not addr:
+        raise ValueError("No free IPv4 addresses in this subnet.")
+    return addr
+
+
+def write_private(path, text):
+    fd, temp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def first_config(request):
+    route = run("ip", "-4", "route", "get", "1.1.1.1").split()
+    iface = route[route.index("dev") + 1]
+    if not re.fullmatch(r"[\w.:-]+", iface):
+        raise ValueError("Unexpected network interface.")
+    private = run("wg", "genkey")
+    server = str(ipaddress.IPv4Interface(request["server"]))
+    config = (f"[Interface]\nAddress = {server}\nListenPort = {int(request['port'])}\n"
+              f"PrivateKey = {private}\nPostUp = sysctl -q -w net.ipv4.ip_forward=1\n")
+    for hook, op in (("PostUp", "-A"), ("PostDown", "-D")):
+        config += (f"{hook} = iptables {op} FORWARD -i wg0 -j ACCEPT; "
+                   f"iptables {op} FORWARD -o wg0 -j ACCEPT; "
+                   f"iptables -t nat {op} POSTROUTING -s {ipaddress.ip_interface(server).network} "
+                   f"-o {iface} -j MASQUERADE\n")
+    return config, run("wg", "pubkey", data=private + "\n")
+
+
+def emit(**fields):
+    print(json.dumps(fields), flush=True)
+
+
+def deploy(req):
+    import fcntl
+    import select
+    with open(LOCK, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        info = inspect()
+        addr = plan(info, req)
+        pub = req["public"]
+        if len(base64.b64decode(pub, validate=True)) != 32:
+            raise ValueError("Invalid client public key.")
+        existing = info["existing"]
+        if existing:
+            old = CONF.read_text()
+            server_pub = run("wg", "show", "wg0", "public-key")
+            base = old
+        else:
+            emit(progress="Installing WireGuard on new server…")
+            run("apt-get", "update", "-qq", timeout=240)
+            run("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-qq",
+                "wireguard", "iptables", timeout=300)
+            CONF.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            base, server_pub = first_config(req)
+        peer = f"\n[Peer]\n# {req['name']}\nPublicKey = {pub}\nAllowedIPs = {addr}\n"
+        # Reserve and durably write the client file before changing the server.
+        emit(ready=True, public=server_pub, address=addr)
+        if not select.select([sys.stdin], [], [], 30)[0] or sys.stdin.readline().strip() != "commit":
+            return
+        latest = inspect()
+        if (latest["existing"] != existing or plan(latest, req) != addr
+                or (existing and CONF.read_text() != old)):
+            raise ValueError("Configuration changed during deployment. Refresh and retry.")
+        backup = ""
+        if existing:
+            backup = str(CONF) + ".backup-" + str(time.time_ns())
+            write_private(Path(backup), old)
+        if not latest["forwarding"]:
+            run("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
+        if FORWARD.read_text().strip() != "1":
+            raise RuntimeError("IPv4 forwarding is disabled.")
+        write_private(CONF, base.rstrip() + "\n" + peer)
+        try:
+            if existing:
+                run("wg", "set", "wg0", "peer", pub, "allowed-ips", addr)
+            else:
+                run("systemctl", "enable", "--now", UNIT, timeout=90)
+        except Exception:
+            if existing:
+                write_private(CONF, old)
+            else:
+                # Keep failed startup material for diagnosis outside wg0.conf.
+                CONF.rename(str(CONF) + ".failed-" + str(time.time_ns()))
+            raise
+        emit(done=True, backup=backup, forwarding_restored=not latest["forwarding"])
+
+
+def main():
+    os.umask(0o077)
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    if os.geteuid() != 0:
+        raise PermissionError("Root or passwordless sudo required.")
+    if not re.search(r'^ID=["\x27]?(ubuntu|debian)["\x27]?$', Path("/etc/os-release").read_text(), re.M):
+        raise ValueError("Only Debian and Ubuntu are supported.")
+    request = json.loads(sys.stdin.readline())
+    if request["action"] == "inspect":
+        emit(info=inspect())
+    elif request["action"] == "deploy":
+        deploy(request)
+    elif request["action"] == "speed":
+        emit(speed=download_speed())
+    else:
+        raise ValueError("Unknown operation.")
+
+
+def download_speed():
+    """Opt-in, fixed-size HTTPS sample. Never send SSH data or server config."""
+    import urllib.request
+    size = 5_000_000
+    start = time.monotonic()
+    url = f"https://speed.cloudflare.com/__down?bytes={size}"
+    request = urllib.request.Request(url, headers={"User-Agent": "UrbanCannon/1.3"})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        if response.status != 200 or len(response.read(size + 1)) != size:
+            raise ValueError("Incomplete speed sample.")
+    return round(8 * size / (time.monotonic() - start) / 1e6, 1)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        emit(error=str(exc))
+        sys.exit(1)

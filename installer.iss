@@ -5,12 +5,12 @@
 ;   iscc installer.iss
 ;
 ; Output:
-;   dist\Urbans-Cannon-1.1-Windows-Setup.exe
+;   dist\Urbans-Cannon-1.3-Windows-Setup.exe
 
 #define AppName "Urban's Cannon"
-#define AppVersion "1.2"
+#define AppVersion "1.3"
 #define AppPublisher "MenZenithRBowstringS"
-#define AppURL "https://github.com/Urban-s-Cannon/private-wireguard-vps-deployer"
+#define AppURL "https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer"
 #define AppExeName "Urbans-Cannon.exe"
 #define SourcePath "dist\Urbans-Cannon\*"
 

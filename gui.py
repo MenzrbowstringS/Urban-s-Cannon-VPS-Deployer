@@ -13,6 +13,8 @@ into VPN configuration.
 
 import os
 from typing import Optional
+from datetime import datetime
+from ipaddress import IPv4Interface
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -33,7 +35,7 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QDialog,
     QTextBrowser,
-    QCheckBox,
+    QCheckBox, QMessageBox, QTableWidget, QTableWidgetItem, QAbstractItemView,
 )
 from PySide6.QtCore import (
     Qt,
@@ -53,7 +55,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QFont, QColor, QPainter, QPen, QPixmap, QPainterPath
 
-from deployer import DeployConfig, test_ssh_connection, deploy_wireguard
+from deployer import DeployConfig, server_info, measure, deploy_wireguard
+from server_agent import next_address
 import i18n
 from i18n import tr, set_lang
 
@@ -155,7 +158,7 @@ def _mono_family() -> str:
     # Consolas is the universal fallback that ships with every release.
     return "Cascadia Code"
 
-APP_VERSION = "1.2"
+APP_VERSION = "1.3"
 
 
 def _qss() -> str:
@@ -264,19 +267,19 @@ def _qss() -> str:
 # ---------------------------------------------------------------------------
 # Worker threads
 # ---------------------------------------------------------------------------
-class SSHTestWorker(QThread):
-    finished_signal = Signal(bool, str)
+class QueryWorker(QThread):
+    result = Signal(object, str)
 
-    def __init__(self, config: DeployConfig, parent=None):
+    def __init__(self, config, parent, operation=server_info):
         super().__init__(parent)
         self.config = config
+        self.operation = operation
 
     def run(self):
         try:
-            msg = test_ssh_connection(self.config)
-            self.finished_signal.emit(True, msg)
-        except Exception as e:
-            self.finished_signal.emit(False, str(e))
+            self.result.emit(self.operation(self.config), "")
+        except Exception as exc:
+            self.result.emit(None, str(exc))
 
 
 class DeployWorker(QThread):
@@ -427,7 +430,7 @@ class Stepper(QWidget):
         return self._current
 
     def set_max_enabled(self, index: int):
-        self._max_enabled = max(self._max_enabled, index)
+        self._max_enabled = index
         self.update()
 
     def set_labels(self, labels):
@@ -744,13 +747,18 @@ class MainWindow(QMainWindow):
         self._worker: Optional[QThread] = None
         self._last_output_path: str = ""
         self._entry_anims = []      # keeps stagger animations alive
+        self.info = dict(existing=False, peers=[], blocked="", forwarding=True)
+        self.connected = self.busy = False
+        self.host_key = None
+        self.previous = ""
         self._did_intro = False
         self._init_ui()
 
     def closeEvent(self, event):
-        if self._worker and self._worker.isRunning():
-            self._worker.quit()
-            self._worker.wait(3000)
+        if self.busy or any(worker.isRunning() for worker in self.findChildren(QThread)):
+            event.ignore()
+            self.status_label.setText(tr("wait"))
+            return
         event.accept()
 
     def showEvent(self, event):
@@ -775,7 +783,7 @@ class MainWindow(QMainWindow):
     # UI construction
     # ==================================================================
     def _init_ui(self):
-        self.setWindowTitle("Urban's Cannon")
+        self.setWindowTitle("Urban's Cannon  " + APP_VERSION)
         # Hard floor only; the window auto-sizes to each step's content (see
         # _fit_to_page), so it opens compact on Connect and grows for Configure.
         self.setMinimumSize(620, 440)
@@ -890,6 +898,9 @@ class MainWindow(QMainWindow):
         status_row.addWidget(self.footer_label, alignment=Qt.AlignVCenter)
         root.addLayout(status_row)
         self._set_footer(self.SSH_UNTESTED)
+        for w in (self.host_input, self.username_input, self.port_input, self.key_input, self.password_input):
+            w.textChanged.connect(self._invalidate)
+        self.auth_combo.currentIndexChanged.connect(self._invalidate)
 
     # ==================================================================
     # Page 1 — Connection
@@ -989,78 +1000,94 @@ class MainWindow(QMainWindow):
     # ==================================================================
     # Page 2 — VPN Config
     # ==================================================================
-    def _build_vpn_page(self) -> QWidget:
+    def _build_vpn_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 2, 0, 0)
-        layout.setSpacing(13)
+        layout.setSpacing(12)
+        top = _card()
+        inner = _card_layout(top)
+        header = QHBoxLayout()
+        header.setSpacing(7)
+        self.node = _mono(QLabel())
+        self.node.setTextFormat(Qt.PlainText)
+        self.node.setStyleSheet("color: #57B89A; font-weight: 600;")
+        header.addWidget(self.node, 1)
+        self.refresh_btn = QPushButton()
+        self.devices_btn = QPushButton()
+        self.speed_btn = QPushButton()
+        self.settings_btn = QPushButton()
+        for button, slot in ((self.devices_btn, self._devices), (self.refresh_btn, self._refresh),
+                             (self.speed_btn, self._speed), (self.settings_btn, self._settings)):
+            button.setObjectName("secondary")
+            button.setStyleSheet("padding: 8px 10px;")
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(slot)
+            header.addWidget(button)
+        inner.addLayout(header)
+        self.health = QLabel()
+        self.health.setWordWrap(True)
+        self.health.setStyleSheet("color: #E6AB4B; padding-top: 6px")
+        inner.addWidget(self.health)
+        layout.addWidget(top)
 
-        # Card 1: WireGuard Settings
-        card1 = _card()
-        c1 = _card_layout(card1)
+        # Keep infrequently edited server fields accessible without crowding small screens.
+        self.options = QDialog(self)
+        self.options.setMinimumWidth(460)
+        self.options.setStyleSheet(_qss())
+        form = QFormLayout(self.options)
+        form.setContentsMargins(24, 24, 24, 24)
+        form.setSpacing(12)
         self.wg_section_title = _section_title(tr("wg_settings"))
-        c1.addWidget(self.wg_section_title)
-        c1.addSpacing(12)
+        form.addRow(self.wg_section_title)
+        for prefix, field, key, value in (
+            ("wg_port", "wg_port", "listen_port", "51820"),
+            ("subnet", "subnet", "vpn_subnet", "10.8.0.0/24"),
+            ("server", "server_addr", "server_addr", "10.8.0.1/24"),
+            ("dns", "dns", "dns", "1.1.1.1, 8.8.8.8"),
+            ("allowed", "allowed_ips", "allowed_ips", "0.0.0.0/0"),
+        ):
+            label, edit = _form_label(tr(key)), _mono(QLineEdit(value))
+            setattr(self, prefix + "_label", label)
+            setattr(self, field + "_input", edit)
+            form.addRow(label, edit)
+        self.mtu_input = QComboBox()
+        self.mtu_input.addItems([tr("default_mtu"), "1420", "1380", "1280"])
+        form.addRow(_form_label("MTU"), self.mtu_input)
+        self.tip = QLabel(tr("mtu_tip"))
+        self.tip.setStyleSheet("color: #A89C8B;")
+        self.tip.setWordWrap(True)
+        form.addRow(self.tip)
+        done = QPushButton("OK")
+        done.setObjectName("primary")
+        done.clicked.connect(self.options.accept)
+        form.addRow(done)
 
-        form1 = QFormLayout()
-        form1.setSpacing(10)
-        form1.setContentsMargins(0, 0, 0, 0)
-        form1.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
-
-        self.wg_port_label = _form_label(tr("listen_port"))
-        self.wg_port_input = QLineEdit("51820")
-        self.wg_port_input.setFixedWidth(120)
-        _mono(self.wg_port_input)
-        form1.addRow(self.wg_port_label, self.wg_port_input)
-
-        self.subnet_label = _form_label(tr("vpn_subnet"))
-        self.subnet_input = QLineEdit("10.8.0.0/24")
-        _mono(self.subnet_input)
-        form1.addRow(self.subnet_label, self.subnet_input)
-
-        self.server_label = _form_label(tr("server_addr"))
-        self.server_addr_input = QLineEdit("10.8.0.1/24")
-        _mono(self.server_addr_input)
-        form1.addRow(self.server_label, self.server_addr_input)
-
-        self.client_addr_label = _form_label(tr("client_addr"))
-        self.client_addr_input = QLineEdit("10.8.0.2/32")
-        _mono(self.client_addr_input)
-        form1.addRow(self.client_addr_label, self.client_addr_input)
-
-        self.dns_label = _form_label(tr("dns"))
-        self.dns_input = QLineEdit("1.1.1.1, 8.8.8.8")
-        _mono(self.dns_input)
-        form1.addRow(self.dns_label, self.dns_input)
-
-        self.allowed_label = _form_label(tr("allowed_ips"))
-        self.allowed_ips_input = QLineEdit("0.0.0.0/0")
-        _mono(self.allowed_ips_input)
-        form1.addRow(self.allowed_label, self.allowed_ips_input)
-
-        c1.addLayout(form1)
-        layout.addWidget(card1)
-
-        # Card 2: Client
-        card2 = _card()
-        c2 = _card_layout(card2)
+        card = _card()
+        body = _card_layout(card)
         self.client_section_title = _section_title(tr("client_section"))
-        c2.addWidget(self.client_section_title)
-        c2.addSpacing(12)
-
+        body.addWidget(self.client_section_title)
+        body.addSpacing(12)
         form2 = QFormLayout()
         form2.setSpacing(10)
-        form2.setContentsMargins(0, 0, 0, 0)
         form2.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
-
         self.client_name_label = _form_label(tr("client_name"))
-        self.client_name_input = QLineEdit("macbook")
+        self.client_name_input = QLineEdit()
+        self.client_name_input.setMaxLength(63)
         form2.addRow(self.client_name_label, self.client_name_input)
-
+        self.client_addr_label = _form_label(tr("client_addr"))
+        self.client_addr_input = _mono(QLineEdit())
+        self.auto = QCheckBox()
+        self.auto.setChecked(True)
+        self.auto.setStyleSheet("color: #57B89A;")
+        row = QHBoxLayout()
+        row.addWidget(self.client_addr_input, 1)
+        row.addWidget(self.auto)
+        form2.addRow(self.client_addr_label, row)
         self.output_label = _form_label(tr("output"))
         out_row = QHBoxLayout()
         out_row.setSpacing(8)
-        default_out = os.path.join(os.path.expanduser("~"), "Desktop", "macbook-wireguard.conf")
+        default_out = os.path.join(os.path.expanduser("~"), "Desktop", "client-wireguard.conf")
         self.output_path_input = QLineEdit(default_out)
         _mono(self.output_path_input)
         out_row.addWidget(self.output_path_input)
@@ -1073,12 +1100,15 @@ class MainWindow(QMainWindow):
 
         self.client_name_input.textChanged.connect(self._update_output_path)
 
-        c2.addLayout(form2)
-        layout.addWidget(card2)
+        body.addLayout(form2)
+        layout.addWidget(card)
 
         # Deploy button
         deploy_row = QHBoxLayout()
-        deploy_row.addStretch()
+        self.hint = QLabel()
+        self.hint.setStyleSheet("color: #E6AB4B; font-size: 12px;")
+        self.hint.setWordWrap(True)
+        deploy_row.addWidget(self.hint, 1)
         self.deploy_btn = QPushButton(tr("deploy_vpn"))
         self.deploy_btn.setObjectName("primary")
         self.deploy_btn.clicked.connect(self._on_deploy)
@@ -1087,6 +1117,11 @@ class MainWindow(QMainWindow):
         self.deploy_btn.setCursor(Qt.PointingHandCursor)
         deploy_row.addWidget(self.deploy_btn)
         layout.addLayout(deploy_row)
+        self.auto.toggled.connect(self._preview)
+        self.client_addr_input.textEdited.connect(self._preview)
+        self.output_path_input.textChanged.connect(self._preview)
+        self.client_name_input.textChanged.connect(self._preview)
+        self._device_labels()
 
         layout.addStretch()
         return page
@@ -1132,6 +1167,142 @@ class MainWindow(QMainWindow):
     # ==================================================================
     # Navigation
     # ==================================================================
+    def _device_labels(self):
+        self.devices_btn.setText(f"{tr('devices')}  {len(self.info['peers'])}")
+        self.refresh_btn.setText(tr("refresh"))
+        self.settings_btn.setText(tr("details"))
+        self.speed_btn.setText(tr("speed"))
+        self.auto.setText(tr("automatic"))
+        self.client_name_input.setPlaceholderText(tr("name_hint"))
+        self.mtu_input.setItemText(0, tr("default_mtu"))
+        self.tip.setText(tr("mtu_tip"))
+        self.deploy_btn.setText(tr("new_device" if self.info["existing"] else "deploy_vpn"))
+        self.node.setText(self.info["server"] if self.info["existing"] else tr("first"))
+        warning = self.info["blocked"] or ("" if self.info["forwarding"] else tr("forward_off"))
+        self.health.setText(warning)
+        self.health.setVisible(bool(warning))
+        self._preview()
+
+    def _settings(self):
+        self.options.setWindowTitle(tr("details"))
+        edits = [self.wg_port_input, self.subnet_input, self.server_addr_input,
+                 self.dns_input, self.allowed_ips_input]
+        values = [w.text() for w in edits]
+        mtu = self.mtu_input.currentIndex()
+        if not self.options.exec():
+            for w, text in zip(edits, values):
+                w.setText(text)
+            self.mtu_input.setCurrentIndex(mtu)
+        self._preview()
+
+    def _preview(self):
+        self.client_addr_input.setReadOnly(self.auto.isChecked())
+        issue = ""
+        try:
+            if self.auto.isChecked():
+                addr = next_address(self.server_addr_input.text(), self.info["peers"])
+                self.client_addr_input.setText(addr)
+                if not addr:
+                    issue = tr("full")
+            else:
+                addr = self.client_addr_input.text().strip()
+                if not addr:
+                    raise ValueError()
+                next_address(self.server_addr_input.text(), self.info["peers"], addr)
+        except ValueError:
+            issue = tr("invalid_ip")
+        name = self.client_name_input.text().strip().casefold()
+        if name and any(p["name"].casefold() == name for p in self.info["peers"]):
+            issue = tr("duplicate")
+        self.issue = issue
+        exists = os.path.lexists(os.path.expanduser(self.output_path_input.text()))
+        self.hint.setText(issue or (tr("path_hint") if exists else ""))
+        self.deploy_btn.setEnabled(bool(name and self.connected and not self.busy
+                                        and not issue and not self.info["blocked"]))
+
+    def _devices(self):
+        dialog = QDialog(self)
+        dialog.setStyleSheet(_qss())
+        dialog.setWindowTitle(tr("devices"))
+        dialog.resize(780, 420)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        search = QLineEdit()
+        search.setPlaceholderText(tr("search"))
+        layout.addWidget(search)
+        peers = self.info["peers"]
+        table = QTableWidget(len(peers), 5)
+        table.setHorizontalHeaderLabels([tr(k) for k in ("device", "address", "seen", "traffic", "state")])
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        table.verticalHeader().hide()
+        table.verticalHeader().setDefaultSectionSize(42)
+        table.setShowGrid(False)
+        table.setWordWrap(False)
+        table.setAlternatingRowColors(True)
+        table.setStyleSheet("QTableWidget{border:1px solid #433B30; border-radius:6px;}"
+                            "QTableWidget::item{padding-left:9px;}QHeaderView::section{background:#393227;color:#F2ECE0;padding:9px;border:0;}")
+        for i, peer in enumerate(peers):
+            seen = (datetime.fromtimestamp(peer["handshake"]).strftime("%Y-%m-%d %H:%M")
+                    if peer["handshake"] else tr("never"))
+            traffic = (f"{peer['rx']/1048576:.1f} / {peer['tx']/1048576:.1f} MiB"
+                       if peer["live"] else "—")
+            source = "both" if peer["live"] and peer["saved"] else "live" if peer["live"] else "saved"
+            for j, text in enumerate((peer["name"] or tr("unnamed"), ", ".join(peer["routes"]),
+                                      seen, traffic, tr(source))):
+                item = QTableWidgetItem(text)
+                if j == 1:
+                    item.setForeground(QColor(THEME["teal"]))
+                table.setItem(i, j, item)
+        table.resizeColumnsToContents()
+        for i, minimum in enumerate((133, 147, 162, 158, 118)):
+            table.setColumnWidth(i, max(minimum, min(table.columnWidth(i) + 20, 320)))
+        table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        table.horizontalHeader().setStretchLastSection(True)
+        table.setSortingEnabled(True)
+        table.sortItems(0, Qt.AscendingOrder)
+
+        def filter_rows(value):
+            for row in range(table.rowCount()):
+                matches = any(value.casefold() in table.item(row, j).text().casefold() for j in (0, 1))
+                table.setRowHidden(row, not matches)
+        search.textChanged.connect(filter_rows)
+        layout.addWidget(table)
+        layout.addWidget(QLabel(tr("inventory_hint")))
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _speed(self):
+        if QMessageBox.question(self, tr("speed"), tr("speed_prompt")) != QMessageBox.Yes:
+            return
+        self.status_label.setText(tr("speed_running"))
+        self._set_buttons_enabled(False)
+        self._worker = QueryWorker(self._gather_config(True), self, measure)
+        self._worker.result.connect(self._speed_finished)
+        self._worker.finished.connect(self._worker.deleteLater)
+        self._worker.start()
+
+    def _speed_finished(self, result, error):
+        self._set_buttons_enabled(True)
+        self.status_label.setText(tr("connect_note"))
+        if error:
+            QMessageBox.warning(self, tr("speed"), error)
+            return
+        lines = []
+        for key, (value, detail) in zip(("local_speed", "remote_speed"), result):
+            sample = f"{value} Mbps" if value is not None else f"{tr('failed_sample')} ({detail})"
+            lines.append(f"{tr(key)}   {sample}")
+        local, remote = (v for v, _ in result)
+        if self.previous:
+            lines.append(f"\n{tr('previous')}   {self.previous}")
+        if local and remote:
+            self.previous = f"{local} / {remote} Mbps"
+            if max(local, remote) > min(local, remote) * 1.35:
+                lines.append("\n" + tr("slow_path" if local < remote else "slow_vps"))
+        lines.append("\n" + tr("compare"))
+        QMessageBox.information(self, tr("speed"), "\n".join(lines))
+
     def _navigate(self, index: int):
         if self.stack.is_animating():
             return
@@ -1292,11 +1463,11 @@ class MainWindow(QMainWindow):
         self.client_name_label.setText(tr("client_name"))
         self.output_label.setText(tr("output"))
         self.out_browse_btn.setText(tr("browse"))
-        self.deploy_btn.setText(tr("deploy_vpn"))
+        self._device_labels()
 
         self.open_finder_btn.setText(tr("show_finder"))
         self.clear_log_btn.setText(tr("clear_log"))
-        self.status_label.setText(tr("status_ready"))
+        self.status_label.setText(tr("connect_note" if self.connected else "status_ready"))
         self.help_btn.setToolTip(tr("help_tooltip"))
         self._set_footer(getattr(self, "_footer_state", self.SSH_UNTESTED))
 
@@ -1309,7 +1480,7 @@ class MainWindow(QMainWindow):
         if sb:
             sb.setValue(sb.maximum())
 
-    def _gather_config(self) -> DeployConfig:
+    def _gather_config(self, connection_only=False) -> DeployConfig:
         auth_method = "password" if self.auth_combo.currentIndex() == 0 else "key"
         return DeployConfig(
             host=self.host_input.text(),
@@ -1318,19 +1489,25 @@ class MainWindow(QMainWindow):
             auth_method=auth_method,
             password=self.password_input.text(),
             ssh_key_path=self.key_input.text(),
-            wg_listen_port=int(self.wg_port_input.text() or "51820"),
+            wg_listen_port=51820 if connection_only else int(self.wg_port_input.text() or "51820"),
             client_name=self.client_name_input.text(),
             vpn_subnet=self.subnet_input.text(),
             server_vpn_address=self.server_addr_input.text(),
-            client_vpn_address=self.client_addr_input.text(),
+            client_vpn_address="" if self.auto.isChecked() else self.client_addr_input.text(),
+            host_key=self.host_key,
+            expected_existing=self.info["existing"],
+            mtu=self.mtu_input.currentText() if self.mtu_input.currentIndex() else "",
             dns=self.dns_input.text(),
             allowed_ips=self.allowed_ips_input.text(),
             output_path=self.output_path_input.text(),
         )
 
     def _set_buttons_enabled(self, enabled: bool):
+        self.busy = not enabled
+        self.stepper.setEnabled(enabled)
         for w in (
-            self.connect_btn, self.deploy_btn, self.host_input, self.port_input,
+            self.auto, self.refresh_btn, self.settings_btn, self.speed_btn, self.out_browse_btn,
+            self.devices_btn, self.connect_btn, self.deploy_btn, self.host_input, self.port_input,
             self.username_input, self.auth_combo, self.password_input,
             self.key_input, self.key_browse_btn, self.wg_port_input,
             self.client_name_input, self.subnet_input, self.server_addr_input,
@@ -1338,13 +1515,14 @@ class MainWindow(QMainWindow):
             self.output_path_input,
         ):
             w.setEnabled(enabled)
+        self._preview()
 
-    def _validate_inputs(self) -> Optional[str]:
+    def _validate_inputs(self, connection_only=False) -> Optional[str]:
         try:
-            config = self._gather_config()
+            config = self._gather_config(connection_only)
         except ValueError as e:
             return str(e)
-        errors = config.validate()
+        errors = config.validate(connection_only)
         return errors[0] if errors else None
 
     # ==================================================================
@@ -1377,51 +1555,76 @@ class MainWindow(QMainWindow):
         desktop = os.path.join(os.path.expanduser("~"), "Desktop")
         self.output_path_input.setText(os.path.join(desktop, f"{name or 'client'}-wireguard.conf"))
 
+    def _invalidate(self):
+        self.connected = False
+        self.host_key = None
+        self.previous = ""
+        self.stepper.set_max_enabled(self.STEP_CONNECT)
+        self._set_ssh_state(self.SSH_UNTESTED)
+        self._preview()
+
     def _on_connect(self):
-        error = self._validate_inputs()
+        self._query(False)
+
+    def _refresh(self):
+        self._query(True)
+
+    def _query(self, refresh):
+        error = self._validate_inputs(True)
         if error:
-            self._log(f"{tr('log_error_prefix')}{error}")
-            self.status_label.setText(tr("status_validation_failed"))
-            self._flash_card_error()
+            QMessageBox.warning(self, tr("error"), error)
             return
-        self._log(tr("log_ssh_test"))
         self._set_buttons_enabled(False)
-        self._connect_btn_idle()
         self.connect_btn.setText(tr("connecting"))
         self._set_ssh_state(self.SSH_BUSY, tr("status_connecting"))
         self.status_label.setText(tr("status_connecting"))
-        config = self._gather_config()
-        self._worker = SSHTestWorker(config, self)
-        self._worker.finished_signal.connect(self._on_connect_finished)
+        self._refreshing = refresh
+        self._worker = QueryWorker(self._gather_config(True), self)
+        self._worker.result.connect(self._on_connect_finished)
+        self._worker.finished.connect(self._worker.deleteLater)
         self._worker.start()
 
-    def _on_connect_finished(self, success: bool, message: str):
+    def _on_connect_finished(self, info, error):
+        self.connected = not error
         self._set_buttons_enabled(True)
-        if success:
-            self._log(message)
-            self._set_ssh_state(self.SSH_SUCCESS, tr("status_connected"))
-            self._connect_btn_success()
-            self.status_label.setText(tr("status_connected"))
-            # step 1 complete — unlock Configure, then glide into it
-            self.stepper.set_max_enabled(self.STEP_CONFIGURE)
-            QTimer.singleShot(850, self._advance_to_configure)
-        else:
-            self._log(f"{tr('log_error_prefix')}{message}")
+        self._connect_btn_idle()
+        if error:
             self._set_ssh_state(self.SSH_FAILURE, tr("connect_failed"))
-            self._connect_btn_failed()
-            self._flash_card_error()
             self.status_label.setText(tr("status_ssh_fail"))
-            QTimer.singleShot(1600, self._connect_btn_idle)
-        self._worker = None
-
-    def _advance_to_configure(self):
-        self._navigate(self.STEP_CONFIGURE)
-        # leave the button clean for any return visit
-        QTimer.singleShot(400, self._connect_btn_idle)
+            self.stepper.set_max_enabled(self.STEP_CONNECT)
+            if self._refreshing:
+                self._navigate(self.STEP_CONNECT)
+            QMessageBox.warning(self, tr("error"), error)
+            return
+        self.host_key = self._worker.config.host_key
+        self.info = info
+        self._log(f"{len(info['peers'])} devices · {info['server'] or tr('first')}")
+        if info["existing"] or not self._refreshing:
+            addr = info["server"] or "10.8.0.1/24"
+            self.server_addr_input.setText(addr)
+            self.subnet_input.setText(str(IPv4Interface(addr).network))
+            self.wg_port_input.setText(str(info["port"] or 51820))
+        for w in (self.server_addr_input, self.subnet_input, self.wg_port_input):
+            w.setReadOnly(info["existing"])
+        if not self._refreshing:
+            self.auto.setChecked(True)
+            self.client_name_input.clear()
+        self._device_labels()
+        self._set_ssh_state(self.SSH_SUCCESS, tr("connect_note"))
+        self.status_label.setText(tr("connect_note"))
+        self.stepper.set_max_enabled(self.STEP_CONFIGURE)
+        if not self._refreshing:
+            self._navigate(self.STEP_CONFIGURE)
+        else:
+            self._fit_to_page(self.stack.currentIndex())
 
     def _on_deploy(self):
-        error = self._validate_inputs()
+        if not self.connected or self.busy:
+            return
+        self._preview()
+        error = self.issue or self.info["blocked"] or self._validate_inputs()
         if error:
+            QMessageBox.warning(self, tr("error"), error)
             self._log(f"{tr('log_error_prefix')}{error}")
             self.status_label.setText(tr("status_validation_failed"))
             return
@@ -1437,20 +1640,31 @@ class MainWindow(QMainWindow):
         self._worker = DeployWorker(config, self)
         self._worker.log_signal.connect(self._log)
         self._worker.finished_signal.connect(self._on_deploy_finished)
+        self._worker.finished.connect(self._worker.deleteLater)
         self._worker.start()
 
     def _on_deploy_finished(self, success: bool, message: str, output_path: str):
         self._set_buttons_enabled(True)
         if success:
             self._last_output_path = output_path
+            cfg = self._worker.config
+            self.info.update(existing=True, server=cfg.server_vpn_address, port=cfg.wg_listen_port,
+                             forwarding=True)
+            self.info["peers"].append(dict(name=cfg.client_name, routes=[cfg.client_vpn_address],
+                                           saved=True, live=True, handshake=0, rx=0, tx=0))
+            for w in (self.server_addr_input, self.subnet_input, self.wg_port_input):
+                w.setReadOnly(True)
+            self.client_name_input.clear()
+            self.auto.setChecked(True)
+            self._device_labels()
             self.open_finder_btn.setEnabled(True)
+            _reveal_in_file_manager(output_path)
             self.status_label.setText(tr("status_deploy_ok"))
         else:
             self._log(f"{tr('log_error_prefix')}{message}")
             self._log("")
             self._log(tr("log_troubleshooting"))
             self.status_label.setText(tr("status_deploy_fail"))
-        self._worker = None
 
     def _on_open_finder(self):
         if self._last_output_path and os.path.exists(self._last_output_path):

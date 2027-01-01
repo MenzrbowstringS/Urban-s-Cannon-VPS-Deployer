@@ -136,9 +136,9 @@ add("help_dont_show", "Don't show this on startup",   "启动时不再自动显�
 
 _HELP_EN = """
 <div style="color:#E8E2D6; font-size:13px;">
-<p style="color:#A89C8B;">This tool automatically deploys your Ubuntu VPS as a private VPN
+<p style="color:#A89C8B;">This tool automatically deploys your Ubuntu / Debian VPS as a private VPN
 server and, by default, generates a WireGuard-importable
-<span style="color:#C5854C;"><b>.conf</b></span> file on your Mac Desktop.</p>
+<span style="color:#C5854C;"><b>.conf</b></span> file on your Desktop.</p>
 
 <p style="color:#F2ECE0;"><b>Before you start, prepare</b></p>
 <ul style="color:#A89C8B;">
@@ -146,15 +146,15 @@ server and, by default, generates a WireGuard-importable
 <li>SSH username (usually <b>root</b>)</li>
 <li>SSH port (usually <b>22</b>)</li>
 <li>SSH password or SSH private key</li>
-<li>A VPS running Ubuntu 22.04 / 24.04</li>
+<li>Ubuntu or Debian with Python 3.9+</li>
 </ul>
 
 <p style="color:#F2ECE0;"><b>Steps</b></p>
 <ol style="color:#A89C8B;">
 <li>Enter the VPS IP, SSH port, username, and auth method.</li>
 <li>Click <span style="color:#C5854C;"><b>Connect</b></span> to test and connect to the VPS.</li>
-<li>Once connected it opens the config page &mdash; click
-    <span style="color:#C5854C;"><b>Deploy VPN</b></span> to start the automatic deployment.</li>
+<li>Use Devices to see reserved addresses. Enter a unique device name and keep Auto enabled.</li>
+<li>Choose Add device on an existing server or Deploy VPN on a new server. Settings includes DNS and optional MTU.</li>
 <li>When finished, the app generates the WireGuard
     <span style="color:#C5854C;"><b>.conf</b></span> file on your Desktop by default.</li>
 <li>Open WireGuard and import the .conf file to enable the connection.</li>
@@ -171,8 +171,8 @@ firewall has opened <span style="color:#57B89A;"><b>UDP port 51820</b></span>.</
 
 _HELP_ZH = """
 <div style="color:#E8E2D6; font-size:13px;">
-<p style="color:#A89C8B;">本工具用于将你的 Ubuntu VPS 自动部署为私人 VPN 服务器，并默认在
-Mac 桌面生成可导入 WireGuard 的 <span style="color:#C5854C;"><b>.conf</b></span> 配置文件。</p>
+<p style="color:#A89C8B;">本工具用于将你的 Ubuntu / Debian VPS 自动部署为私人 VPN 服务器，并默认在
+桌面生成可导入 WireGuard 的 <span style="color:#C5854C;"><b>.conf</b></span> 配置文件。</p>
 
 <p style="color:#F2ECE0;"><b>使用前请准备</b></p>
 <ul style="color:#A89C8B;">
@@ -180,15 +180,15 @@ Mac 桌面生成可导入 WireGuard 的 <span style="color:#C5854C;"><b>.conf</b
 <li>SSH 用户名（通常为 <b>root</b>）</li>
 <li>SSH 端口（通常为 <b>22</b>）</li>
 <li>SSH 密码 或 SSH Private Key</li>
-<li>Ubuntu 22.04 / 24.04 系统的 VPS</li>
+<li>安装了 Python 3.9+ 的 Ubuntu 或 Debian 服务器</li>
 </ul>
 
 <p style="color:#F2ECE0;"><b>使用步骤</b></p>
 <ol style="color:#A89C8B;">
 <li>输入 VPS IP、SSH 端口、用户名和登录方式。</li>
 <li>点击 <span style="color:#C5854C;"><b>Connect</b></span> 测试并连接 VPS。</li>
-<li>连接成功后会自动进入配置页，点击
-    <span style="color:#C5854C;"><b>Deploy VPN</b></span> 开始自动部署。</li>
+<li>在设备列表查看已用地址，填写新设备名称，保持自动分配勾选。</li>
+<li>已有服务器点击「添加设备」，新服务器点击「部署 VPN」。网络设置中可调整 DNS 和 MTU。</li>
 <li>部署完成后，软件默认在桌面生成 WireGuard
     <span style="color:#C5854C;"><b>.conf</b></span> 文件。</li>
 <li>打开 WireGuard，导入该 .conf 文件即可启用连接。</li>
@@ -203,3 +203,50 @@ Mac 桌面生成可导入 WireGuard 的 <span style="color:#C5854C;"><b>.conf</b
 """
 
 add("help_html", _HELP_EN, _HELP_ZH)
+
+# Device inventory and diagnostics
+add("devices", "Devices", "设备列表")
+add("refresh", "Refresh", "刷新")
+add("speed", "Speed test", "测速")
+add("automatic", "Auto", "自动分配")
+add("default_mtu", "Client default", "客户端默认值")
+add("name_hint", "e.g. Office phone", "例如 我的手机")
+add("details", "Settings", "网络设置")
+add("search", "Filter by device or IP", "搜索设备名称或 IP")
+add("device", "Device", "设备")
+add("address", "Reserved IPs", "已分配地址")
+add("seen", "Last handshake", "最近握手")
+add("traffic", "Received / sent", "收取 / 发送")
+add("state", "Source", "记录来源")
+add("both", "Saved + live", "已保存并加载")
+add("live", "Live only", "仅运行中")
+add("saved", "Saved only", "仅配置文件")
+add("unnamed", "Unnamed", "未命名")
+add("never", "No record", "暂无记录")
+add("inventory_hint", "Local time · Traffic from the server’s perspective since interface start.",
+    "时间按本地时区显示，流量从服务器角度统计，接口重启后重新计数。")
+add("forward_off", "IPv4 forwarding is off. Deployment will enable it.", "IPv4 转发已关闭，部署时将开启。")
+add("first", "New WireGuard server", "新 WireGuard 服务器")
+add("new_device", "Add device", "添加设备")
+add("speed_prompt", "Download 5 MB from Cloudflare on this computer and 5 MB on the VPS? The current route may include a VPN.",
+    "从 Cloudflare 分别向这台电脑和 VPS 下载 5 MB 测速文件？本机结果包含当前启用的 VPN。")
+add("speed_running", "Testing both connections…", "正在测试本机与 VPS…")
+add("local_speed", "This computer · current route", "本机 · 当前线路")
+add("remote_speed", "VPS outbound", "VPS 出口")
+add("compare", "Repeat with VPN on and off. A short download includes connection setup and cannot prove throttling.",
+    "可分别在连接和断开 VPN 后测试。短测包含建连时间，单次结果无法证明限速。")
+add("slow_path", "The VPS sample was faster. Compare local Wi-Fi, route latency and packet loss.",
+    "本次 VPS 出口更快。建议对比本地 Wi-Fi、跨区延迟和丢包情况。")
+add("slow_vps", "The VPS sample was slower. Repeat at another time and check server traffic and plan limits.",
+    "本次 VPS 出口较慢。可换时段复测，检查服务器流量占用与套餐带宽。")
+add("failed_sample", "Sample failed", "本次测速失败")
+add("previous", "Previous sample", "上次测速")
+add("full", "No free address in this subnet.", "这个子网没有可用地址。")
+add("duplicate", "This name is already in use.", "已有同名设备，请换一个名称。")
+add("invalid_ip", "Choose an unused /32 address in this subnet.", "请填写子网内未被占用的 /32 地址。")
+add("path_hint", "Existing file protected. A numbered copy will be created.", "已有同名文件，将自动添加编号，保留原文件。")
+add("wait", "Wait for the current operation to finish.", "请等待当前操作完成。")
+add("error", "Could not complete operation", "操作未完成")
+add("mtu_tip", "Use the default first. If large transfers stall, compare 1380 or 1280 on a new profile.",
+    "建议先用默认值。若大文件传输卡住，可在新配置中试用 1380 或 1280 对比。")
+add("connect_note", "Connected", "已连接")

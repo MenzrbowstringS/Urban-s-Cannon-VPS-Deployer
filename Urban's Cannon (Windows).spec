@@ -12,6 +12,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[
+        ("server_agent.py", "helpers"),
         (os.path.join(_resources, "app_icon.ico"), "resources"),
         (os.path.join(_resources, "app_icon.png"), "resources"),
     ],
@@ -20,7 +21,6 @@ a = Analysis(
         "PySide6.QtGui",
         "PySide6.QtWidgets",
         "paramiko.transport",
-        "paramiko.dsskey",
         "paramiko.ecdsakey",
         "paramiko.ed25519key",
         "paramiko.rsakey",

@@ -4,8 +4,8 @@
 
 | 平台 Platform | 下载 Download | 版本 Version |
 |:---:|---|---|
-| Windows | [Urbans-Cannon-1.2-Windows-Setup.exe](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.2-win/Urbans-Cannon-1.2-Windows-Setup.exe) | v1.2 |
-| macOS | [Urbans-Cannon-1.2.dmg](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.2-mac/Urbans-Cannon-1.2.dmg) | v1.2 |
+| Windows | [Urbans-Cannon-1.3-Windows-Setup.exe](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.3-win/Urbans-Cannon-1.3-Windows-Setup.exe) | v1.3 |
+| macOS | [Urbans-Cannon-1.3.dmg](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.3-mac/Urbans-Cannon-1.3.dmg) | v1.3 |
 
 ---
 
@@ -13,12 +13,14 @@
 
 | 版本 | 日期 | 更新内容 |
 |---|---|---|
+| v1.3 | 2027-01-01 | 设备列表与最近握手，自动查找空闲 IP，重名与路由冲突检查，转发检测，可选测速及 MTU。 |
 | v1.2 | 2026-06-05 | 新增多设备支持：再次部署时自动复用服务器密钥、自动递增客户端 IP、使用 `wg set` 热添加 Peer 不中断已有连接。修复 Windows 桌面图标模糊（缺少中间尺寸）。修复 macOS 构建脚本覆盖自定义图标的问题。 |
 | v1.1 | 2026-06-05 | 统一版本号，macOS 支持多设备部署。 |
 | v1.0 | 2026-06-05 | 首个发布版本，支持 macOS 和 Windows。 |
 
 | Version | Date | Changes |
 |---|---|---|
+| v1.3 | 2027-01-01 | Search devices, find unused addresses, check conflicts and forwarding, compare speeds and select an optional MTU. |
 | v1.2 | 2026-06-05 | Multi-device support: reuses server keys on subsequent deploys, auto-increments client IP, hot-adds peers via `wg set` without disrupting existing connections. Fixed blurry Windows desktop icon. Fixed macOS build script overwriting custom icon. |
 | v1.1 | 2026-06-05 | Unified version numbers, macOS multi-device support. |
 | v1.0 | 2026-06-05 | Initial release, supports macOS and Windows. |
@@ -28,6 +30,14 @@
 ## 中文
 
 一款 macOS / Windows 桌面应用，帮你自动在 Ubuntu 或 Debian VPS 上部署私人VPN 服务器——无需任何命令行知识。
+
+### 添加手机或其他设备
+
+1. 连接后打开「设备列表」，可按名称或 IP 搜索，查看最近一次握手和累计流量。「刷新」会重新读取服务器。旧配置没有名称注释时显示「未命名」。最近握手不代表持续在线。
+2. 输入唯一名称，例如 `iphone`。保持「自动分配」开启即可。软件合并 wg0 运行状态和配置文件中的地址，跳过服务器、离线设备和已分配路由。手动指定时须填写空闲的 `/32` 地址。
+3. 点击「添加设备」。提交时会加锁并重新检查。已有设备无需重新导入。原文件会保留，同名新文件自动加编号。添加失败时先刷新再重试。
+4. 遇到断流时先看 IPv4 转发提示。已有服务器仅在部署时按需开启当前转发，不会全量重载 sysctl。若重启后再次关闭，请检查系统持久化配置。新服务器在 wg0 启动时开启转发。
+5. 「测速」经确认后从 Cloudflare 向本机与 VPS 各下载 5 MB。本机使用当前网络，可对照 VPN 开关前后的结果。短测包含建连时间，结果受线路、时段及缓存影响。若只有大包传输停滞，可在「网络设置」尝试 1380 或 1280 的 MTU，默认由客户端决定，仅影响新文件。
 
 ### 本软件的功能
 
@@ -43,20 +53,21 @@
 - **不会**使用系统 VPN 扩展
 - **不包含**内置 VPN 客户端
 - **不会**将你的 VPS 凭据、SSH 密钥或 WireGuard 密钥发送给任何第三方
-- **不会**修改 VPS 上的 SSH 设置、防火墙规则或 SSH 端口
+- **不会**修改 VPS 上的 SSH 设置、云安全组或 SSH 端口
 - **不会**禁用 root 登录或以任何方式更改 SSH 访问权限
 
 ### 使用要求
 
 **你的电脑：**
 
-- macOS 11+ 或 Windows 10+
+- macOS（预编译版为 Apple Silicon）或 Windows 10+
 - Python 3.11+（从源码运行时需要）
 - [WireGuard 客户端](https://www.wireguard.com/install/)（用于导入和使用生成的配置）
 
 **你的 VPS：**
 
 - Ubuntu 22.04、Ubuntu 24.04 或 Debian 11+
+- Python 3.9+，使用标准 wg0.conf 和单个服务器 IPv4 子网
 - Root SSH 权限（或具有免密 `sudo` 的用户）
 - VPS 防火墙/安全组中开放 UDP **51820** 端口（或自定义端口）
 
@@ -65,7 +76,7 @@
 **macOS：**
 
 ```bash
-cd ~/Desktop/Urban\'s\ cannon/Private-WireGuard-VPS-Deployer/
+cd Urban-s-Cannon-VPS-Deployer
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -75,7 +86,7 @@ python main.py
 **Windows：**
 
 ```bat
-cd Private-WireGuard-VPS-Deployer
+cd Urban-s-Cannon-VPS-Deployer
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
@@ -85,7 +96,7 @@ python main.py
 ### 打包 macOS 版本
 
 ```bash
-cd ~/Desktop/Urban\'s\ cannon/Private-WireGuard-VPS-Deployer/
+cd Urban-s-Cannon-VPS-Deployer
 chmod +x build_macos.sh
 ./build_macos.sh
 ```
@@ -99,7 +110,7 @@ chmod +x create_dmg.sh
 ./create_dmg.sh
 ```
 
-`.dmg` 文件在 `dist/Urbans-Cannon-1.0.dmg`
+`.dmg` 文件在 `dist/Urbans-Cannon-1.3.dmg`
 
 ### 打包 Windows 版本
 
@@ -108,7 +119,7 @@ chmod +x create_dmg.sh
 **本地构建：**
 
 ```bat
-cd Private-WireGuard-VPS-Deployer
+cd Urban-s-Cannon-VPS-Deployer
 build_windows.bat
 ```
 
@@ -120,7 +131,7 @@ build_windows.bat
 iscc installer.iss
 ```
 
-安装包在 `dist\Urbans-Cannon-1.0-Windows-Setup.exe`。
+安装包在 `dist\Urbans-Cannon-1.3-Windows-Setup.exe`。
 
 **GitHub Actions（推荐）：** 推送匹配 `v*-win` 的 tag（如 `v1.0-win`），GitHub Actions 会自动构建并将安装包发布为 Release。
 
@@ -129,8 +140,8 @@ iscc installer.iss
 1. **打开应用** — 双击 `Urban's Cannon` 或运行 `python main.py`。
 2. **填写 VPS 信息：** 主机 IP（如 `1.2.3.4`）、SSH 端口（通常是 `22`）、SSH 用户名（通常是 `root`）、认证方式（密码或 SSH 私钥）。
 3. **点击「连接」** — 先测试 SSH 连接，不会修改任何东西。
-4. **检查 VPN 设置** — 默认值适用于大多数情况，可按需调整。
-5. **点击「部署 VPN」** — 自动连接 VPS、安装 WireGuard、配置服务器、在桌面生成客户端配置。
+4. **填写设备名称**，默认自动选择空闲地址。
+5. **点击「部署 VPN」或「添加设备」** — 自动连接 VPS、安装 WireGuard、配置服务器、在桌面生成客户端配置。
 6. **找到配置文件** — 保存在桌面，文件名为 `<客户端名称>-wireguard.conf`。
 7. **导入 WireGuard** — 打开 WireGuard 应用 → 点击「从文件导入隧道…」→ 选择 `.conf` 文件 → 点击「激活」。
 8. **完成！** 你现在已通过私人 VPN 上网。
@@ -162,7 +173,7 @@ journalctl -u wg-quick@wg0 -n 50 --no-pager   # 查看日志
 ### 安全提醒
 
 - **生成的 `.conf` 文件包含你的私钥，请勿分享给任何人。**
-- 本软件完全在你的本地电脑上运行，不会向任何地方发送数据。
+- 部署通过 SSH 运行，客户端私钥在本机生成。首次部署会安装软件包并添加 iptables 转发和 NAT 规则。
 - SSH 密码不会保存到磁盘。
 - WireGuard 私钥不会显示在界面日志中。
 - 请仅在你自己的 VPS 上使用本软件。
@@ -178,6 +189,12 @@ journalctl -u wg-quick@wg0 -n 50 --no-pager   # 查看日志
 
 A macOS / Windows desktop application that helps you automatically configure a personal VPN server on your Ubuntu or Debian VPS — no command-line knowledge required.
 
+### Add another device
+
+Connect, open **Devices** and search by name or IP. **Refresh** reloads the snapshot. The last handshake is a timestamp, not continuous presence. Legacy peers without a name comment appear as unnamed. Enter a unique name, keep **Auto** enabled and click **Add device**. Offline peers and routed IPv4 ranges stay reserved. The server rechecks under a lock. Existing config files are preserved. Refresh after interrupted deployments.
+
+Adding a device checks IPv4 forwarding and restores it at runtime when disabled. New servers also enable it when wg0 starts. Existing installations with conflicting boot settings may need a separate persistent fix. **Speed test** requests confirmation before downloading 5 MB each on the computer and VPS from Cloudflare. Compare the current route with and without a VPN. Short samples include setup time. For stalled large transfers, **Settings** offers optional MTUs of 1380 or 1280 on new profiles.
+
 ### What This Software Does
 
 - Connects to your VPS via SSH (password or private key)
@@ -192,20 +209,21 @@ A macOS / Windows desktop application that helps you automatically configure a p
 - It does **not** use system NetworkExtension
 - It does **not** include a built-in VPN client
 - It does **not** send your VPS credentials, SSH keys, or WireGuard keys to any third party
-- It does **not** modify SSH settings, firewall rules, or SSH ports on your VPS
+- It does **not** modify SSH settings, cloud security groups, or SSH ports on your VPS
 - It does **not** disable root login or change SSH access in any way
 
 ### Requirements
 
 **On Your Computer:**
 
-- macOS 11 (Big Sur) or later, or Windows 10+
+- macOS (prebuilt DMG for Apple Silicon) or Windows 10+
 - Python 3.11 or later (if running from source)
 - [WireGuard](https://www.wireguard.com/install/) (to import and use the generated config)
 
 **On Your VPS:**
 
 - Ubuntu 22.04, Ubuntu 24.04, or Debian 11+
+- Python 3.9+ on the VPS, standard wg0.conf with one IPv4 subnet
 - Root SSH access (or a user with passwordless `sudo`)
 - UDP port **51820** (or your chosen WireGuard port) open in your VPS provider's firewall / security group
 
@@ -214,7 +232,7 @@ A macOS / Windows desktop application that helps you automatically configure a p
 **macOS:**
 
 ```bash
-cd ~/Desktop/Urban\'s\ cannon/Private-WireGuard-VPS-Deployer/
+cd Urban-s-Cannon-VPS-Deployer
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -224,7 +242,7 @@ python main.py
 **Windows:**
 
 ```bat
-cd Private-WireGuard-VPS-Deployer
+cd Urban-s-Cannon-VPS-Deployer
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
@@ -234,7 +252,7 @@ python main.py
 ### Building for macOS
 
 ```bash
-cd ~/Desktop/Urban\'s\ cannon/Private-WireGuard-VPS-Deployer/
+cd Urban-s-Cannon-VPS-Deployer
 chmod +x build_macos.sh
 ./build_macos.sh
 ```
@@ -248,7 +266,7 @@ chmod +x create_dmg.sh
 ./create_dmg.sh
 ```
 
-The `.dmg` will be at `dist/Urbans-Cannon-1.0.dmg`
+The `.dmg` will be at `dist/Urbans-Cannon-1.3.dmg`
 
 ### Building for Windows
 
@@ -257,7 +275,7 @@ The `.dmg` will be at `dist/Urbans-Cannon-1.0.dmg`
 **Local Build:**
 
 ```bat
-cd Private-WireGuard-VPS-Deployer
+cd Urban-s-Cannon-VPS-Deployer
 build_windows.bat
 ```
 
@@ -269,7 +287,7 @@ The `.exe` will be at `dist\Urban's Cannon\Urban's Cannon.exe`.
 iscc installer.iss
 ```
 
-The installer will be at `dist\Urbans-Cannon-1.0-Windows-Setup.exe`.
+The installer will be at `dist\Urbans-Cannon-1.3-Windows-Setup.exe`.
 
 **GitHub Actions (recommended):** Push a tag matching `v*-win` (e.g., `v1.0-win`) to trigger an automated build on GitHub Actions. The installer will be uploaded as a release asset.
 
@@ -278,8 +296,8 @@ The installer will be at `dist\Urbans-Cannon-1.0-Windows-Setup.exe`.
 1. **Open the app** — Double-click `Urban's Cannon` or run `python main.py`.
 2. **Enter your VPS details:** VPS Host / IP (e.g., `1.2.3.4`), SSH Port (usually `22`), SSH Username (usually `root`), Authentication Method (Password or SSH Private Key).
 3. **Click "Connect"** — Tests the SSH connection before making any changes.
-4. **Review VPN settings** — Default values work for most users. Adjust if needed.
-5. **Click "Deploy VPN"** — Automatically connects to your VPS, installs WireGuard, configures the server, and generates your client config on the Desktop.
+4. **Enter a unique device name** and leave automatic IP selection enabled.
+5. **Click "Deploy VPN" or "Add device"** — Automatically connects to your VPS, installs WireGuard, configures the server, and generates your client config on the Desktop.
 6. **Find the `.conf` file** — Saved to your Desktop as `<client-name>-wireguard.conf`.
 7. **Import into WireGuard app** — Open WireGuard → "Import tunnel(s) from file..." → Select `.conf` → "Activate".
 8. **Done!** You're now connected through your private VPN.
@@ -311,7 +329,7 @@ journalctl -u wg-quick@wg0 -n 50 --no-pager   # View logs
 ### Security Reminders
 
 - **The generated `.conf` file contains your private key. Do not share it with anyone.**
-- This software runs entirely on your local computer. No data is sent anywhere else.
+- Deployment runs over SSH. The client private key stays local. Initial setup installs packages and configures iptables forwarding and NAT.
 - SSH passwords are never saved to disk.
 - WireGuard private keys are never shown in the GUI log.
 - Only use this software on your own VPS.
