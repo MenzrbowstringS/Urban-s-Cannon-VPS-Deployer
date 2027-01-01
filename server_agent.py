@@ -272,14 +272,29 @@ def main():
 def download_speed():
     """Opt-in, fixed-size HTTPS sample. Never send SSH data or server config."""
     import urllib.request
+    headers = {"User-Agent": "UrbanCannon/1.4", "Cache-Control": "no-cache"}
+    base = "https://speed.cloudflare.com/"
+    ip = colo = ""
+    try:
+        trace = urllib.request.Request(base + "cdn-cgi/trace", headers=headers)
+        with urllib.request.urlopen(trace, timeout=6) as response:
+            fields = dict(line.split("=", 1) for line in response.read(4096).decode().splitlines()
+                          if "=" in line)
+            ip = str(ipaddress.ip_address(fields.get("ip", "")))
+            if re.fullmatch("[A-Z]{3}", fields.get("colo", "")):
+                colo = fields["colo"]
+    except (ValueError, OSError):
+        pass  # A missing trace must not invalidate a complete speed sample.
     size = 5_000_000
+    request = urllib.request.Request(base + f"__down?bytes={size}", headers=headers)
     start = time.monotonic()
-    url = f"https://speed.cloudflare.com/__down?bytes={size}"
-    request = urllib.request.Request(url, headers={"User-Agent": "UrbanCannon/1.3"})
     with urllib.request.urlopen(request, timeout=15) as response:
-        if response.status != 200 or len(response.read(size + 1)) != size:
+        chunk = response.read(1)
+        first = time.monotonic()
+        if response.status != 200 or not chunk or len(response.read(size)) != size - 1:
             raise ValueError("Incomplete speed sample.")
-    return round(8 * size / (time.monotonic() - start) / 1e6, 1)
+    return dict(ip=ip, colo=colo, first_ms=round((first - start) * 1000),
+                mbps=round(8 * size / (time.monotonic() - start) / 1e6, 1))
 
 
 if __name__ == "__main__":

@@ -156,7 +156,7 @@ server and, by default, generates a WireGuard-importable
 <li>Use Devices to see reserved addresses. Enter a unique device name and keep Auto enabled.</li>
 <li>Choose Add device on an existing server or Deploy VPN on a new server. Settings includes DNS and optional MTU.</li>
 <li>When finished, the app generates the WireGuard
-    <span style="color:#C5854C;"><b>.conf</b></span> file on your Desktop by default.</li>
+    <span style="color:#C5854C;"><b>.conf</b></span> file in a server-specific folder under Desktop/Urban-Cannon.</li>
 <li>Open WireGuard and import the .conf file to enable the connection.</li>
 </ol>
 
@@ -189,7 +189,7 @@ _HELP_ZH = """
 <li>点击 <span style="color:#C5854C;"><b>Connect</b></span> 测试并连接 VPS。</li>
 <li>在设备列表查看已用地址，填写新设备名称，保持自动分配勾选。</li>
 <li>已有服务器点击「添加设备」，新服务器点击「部署 VPN」。网络设置中可调整 DNS 和 MTU。</li>
-<li>部署完成后，软件默认在桌面生成 WireGuard
+<li>部署完成后，在桌面 Urban-Cannon 下对应的服务器目录查找 WireGuard
     <span style="color:#C5854C;"><b>.conf</b></span> 文件。</li>
 <li>打开 WireGuard，导入该 .conf 文件即可启用连接。</li>
 </ol>
@@ -228,8 +228,8 @@ add("inventory_hint", "Local time · Traffic from the server’s perspective sin
 add("forward_off", "IPv4 forwarding is off. Deployment will enable it.", "IPv4 转发已关闭，部署时将开启。")
 add("first", "New WireGuard server", "新 WireGuard 服务器")
 add("new_device", "Add device", "添加设备")
-add("speed_prompt", "Download 5 MB from Cloudflare on this computer and 5 MB on the VPS? The current route may include a VPN.",
-    "从 Cloudflare 分别向这台电脑和 VPS 下载 5 MB 测速文件？本机结果包含当前启用的 VPN。")
+add("speed_prompt", "Download 5 MB each on this computer and VPS from Cloudflare? Both exit IPs and measurements will be stored locally.",
+    "从 Cloudflare 向本机和 VPS 各下载 5 MB 测速文件？两个出口 IP 和测速结果将保存在本机。")
 add("speed_running", "Testing both connections…", "正在测试本机与 VPS…")
 add("local_speed", "This computer · current route", "本机 · 当前线路")
 add("remote_speed", "VPS outbound", "VPS 出口")
@@ -250,3 +250,35 @@ add("error", "Could not complete operation", "操作未完成")
 add("mtu_tip", "Use the default first. If large transfers stall, compare 1380 or 1280 on a new profile.",
     "建议先用默认值。若大文件传输卡住，可在新配置中试用 1380 或 1280 对比。")
 add("connect_note", "Connected", "已连接")
+add("history", "VPS history", "服务器记录")
+add("this_device", "Local speed", "本机测速")
+add("local_prompt", "Download 5 MB from Cloudflare and record this connection’s exit IP locally?",
+    "从 Cloudflare 下载 5 MB 测速文件，并在本机记录当前出口 IP？")
+add("history_title", "Devices and speed by server", "按服务器查看设备和网速")
+add("snap_time", "Last snapshot", "最近快照")
+add("snap_note", "Local snapshots only. Connect and refresh to update devices. Passwords and keys are excluded.",
+    "这里只显示本机快照。连接相应服务器并刷新可更新设备记录。快照不含密码或密钥。")
+add("speed_history", "Speed history", "测速记录")
+add("route", "Exit IP", "出口 IP")
+add("vps_exit", "VPS exit IP", "VPS 出口 IP")
+add("time", "Time", "时间")
+add("first_ms", "First byte", "首字节耗时")
+add("client_mbps", "Local Mbps", "本机 Mbps")
+add("vps_mbps", "VPS Mbps", "VPS Mbps")
+add("same_exit", "The two samples used the same exit IP.", "本机与 VPS 的测速出口 IP 一致。")
+add("diff_exit", "Different exit IPs. The local sample may be using another route.",
+    "两个测速出口 IP 不同，本机流量可能走了其他线路。")
+add("forget", "Forget locally", "移除本机记录")
+add("forget_q", "Remove this local snapshot and its speed history? Server devices and .conf files will stay unchanged.",
+    "移除这条本机快照及对应的测速记录？服务器上的设备和配置文件均会保留。")
+add("no_samples", "No speed samples yet", "暂无测速记录")
+add("empty_devices", "No saved devices for this server", "这台服务器还没有设备记录")
+add("storage_error", "Local history unavailable", "本机记录暂不可用")
+add("speed_detail", "First byte includes connection and TLS setup. Speeds are short HTTPS downloads.",
+    "首字节耗时包含连接和 TLS 握手时间。此处显示短时 HTTPS 下载速度。")
+add("speed_done", "Speed test completed", "测速完成")
+add("running_local", "Testing the current route…", "正在测试本机当前线路…")
+add("connected_to", "Server", "当前服务器")
+add("memory_only", "History will only be available this session.", "本次只能在应用运行期间查看记录。")
+add("choose_site", "Select VPS", "切换服务器")
+add("history_hint", "Connect to a VPS to save its first snapshot.", "首次连接 VPS 后，这里会显示设备快照。")

@@ -6,6 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 from PySide6.QtTest import QTest
 from gui import MainWindow
+from history import History
 from i18n import set_lang
 
 
@@ -16,7 +17,7 @@ class Workflow(unittest.TestCase):
 
     def test_add_and_refresh(self):
         set_lang("zh")
-        w = MainWindow()
+        w = MainWindow(History(":memory:"))
         w._did_intro = True
         w.show()
         w.host_input.setText("example.org")

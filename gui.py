@@ -14,6 +14,9 @@ into VPN configuration.
 import os
 from typing import Optional
 from datetime import datetime
+import sqlite3
+from pathlib import Path
+from history import History, default_output, endpoint
 from ipaddress import IPv4Interface
 
 from PySide6.QtWidgets import (
@@ -35,7 +38,7 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QDialog,
     QTextBrowser,
-    QCheckBox, QMessageBox, QTableWidget, QTableWidgetItem, QAbstractItemView,
+    QTabWidget, QCheckBox, QMessageBox, QTableWidget, QTableWidgetItem, QAbstractItemView,
 )
 from PySide6.QtCore import (
     Qt,
@@ -50,7 +53,7 @@ from PySide6.QtCore import (
     QRect,
     QRectF,
     QSize,
-    QSettings,
+    QSettings, QStandardPaths,
     Property,
 )
 from PySide6.QtGui import QFont, QColor, QPainter, QPen, QPixmap, QPainterPath
@@ -158,7 +161,7 @@ def _mono_family() -> str:
     # Consolas is the universal fallback that ships with every release.
     return "Cascadia Code"
 
-APP_VERSION = "1.3"
+APP_VERSION = "1.4"
 
 
 def _qss() -> str:
@@ -742,15 +745,23 @@ class MainWindow(QMainWindow):
     STEP_CONFIGURE = 1
     STEP_DEPLOY = 2
 
-    def __init__(self):
+    def __init__(self, history=None):
         super().__init__()
+        if history is None:
+            folder = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
+            try:
+                folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+                history = History(folder / "devices.sqlite3")
+            except (OSError, sqlite3.Error):
+                history = History(":memory:")
+                QMessageBox.warning(self, tr("storage_error"), tr("memory_only"))
+        self.history = history
         self._worker: Optional[QThread] = None
         self._last_output_path: str = ""
         self._entry_anims = []      # keeps stagger animations alive
         self.info = dict(existing=False, peers=[], blocked="", forwarding=True)
         self.connected = self.busy = False
         self.host_key = None
-        self.previous = ""
         self._did_intro = False
         self._init_ui()
 
@@ -915,7 +926,18 @@ class MainWindow(QMainWindow):
         self.conn_card = self.conn_tray._core   # the bordered face (error flash target)
         cl = _card_layout(self.conn_tray)
         self.conn_section_title = _section_title(tr("vps_connection"))
-        cl.addWidget(self.conn_section_title)
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(8)
+        toolbar.addWidget(self.conn_section_title, 1)
+        self.history_btn = QPushButton(tr("history"))
+        self.history_btn.clicked.connect(lambda: self._history())
+        self.local_test = QPushButton(tr("this_device"))
+        self.local_test.clicked.connect(lambda: self._speed(True))
+        for button in (self.history_btn, self.local_test):
+            button.setObjectName("secondary")
+            button.setCursor(Qt.PointingHandCursor)
+            toolbar.addWidget(button)
+        cl.addLayout(toolbar)
         cl.addSpacing(12)
 
         form = QFormLayout()
@@ -1177,7 +1199,9 @@ class MainWindow(QMainWindow):
         self.mtu_input.setItemText(0, tr("default_mtu"))
         self.tip.setText(tr("mtu_tip"))
         self.deploy_btn.setText(tr("new_device" if self.info["existing"] else "deploy_vpn"))
-        self.node.setText(self.info["server"] if self.info["existing"] else tr("first"))
+        address = self.host_input.text().strip()
+        self.node.setText(address if len(address) <= 16 else address[:14] + "…")
+        self.node.setToolTip(f"{address}   ·   {self.info.get('server') or tr('first')}")
         warning = self.info["blocked"] or ("" if self.info["forwarding"] else tr("forward_off"))
         self.health.setText(warning)
         self.health.setVisible(bool(warning))
@@ -1220,18 +1244,14 @@ class MainWindow(QMainWindow):
         self.deploy_btn.setEnabled(bool(name and self.connected and not self.busy
                                         and not issue and not self.info["blocked"]))
 
-    def _devices(self):
-        dialog = QDialog(self)
-        dialog.setStyleSheet(_qss())
-        dialog.setWindowTitle(tr("devices"))
-        dialog.resize(780, 420)
-        layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(22, 20, 22, 18)
-        layout.setSpacing(12)
+    def _peer_table(self, peers):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 10, 0, 0)
+        layout.setSpacing(10)
         search = QLineEdit()
         search.setPlaceholderText(tr("search"))
         layout.addWidget(search)
-        peers = self.info["peers"]
         table = QTableWidget(len(peers), 5)
         table.setHorizontalHeaderLabels([tr(k) for k in ("device", "address", "seen", "traffic", "state")])
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -1270,38 +1290,209 @@ class MainWindow(QMainWindow):
         search.textChanged.connect(filter_rows)
         layout.addWidget(table)
         layout.addWidget(QLabel(tr("inventory_hint")))
+        return page
+
+    def _site(self):
+        return endpoint(self.host_input.text(), self.port_input.text() or 22)
+
+    def _remember(self):
+        try:
+            self.history.save(self._site(), self.info)
+        except (sqlite3.Error, ValueError) as exc:
+            self._log(f"{tr('storage_error')} · {exc}")
+
+    def _history(self, selected=None, speeds=False):
+        try:
+            servers = self.history.servers()
+        except (sqlite3.Error, ValueError) as exc:
+            QMessageBox.warning(self, tr("storage_error"), str(exc))
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("history_title"))
+        dialog.setStyleSheet(_qss())
+        dialog.resize(852, 500)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        chooser = QComboBox()
+        chooser.addItem(tr("this_device"), "")
+        records = {row["site"]: row for row in servers}
+        for site, info in records.items():
+            count = len(info["peers"])
+            stamp = info["updated"][:16].replace("T", " ")
+            chooser.addItem(f"{site}    ·    {tr('devices')}  {count}    ·    {tr('snap_time')}  {stamp}", site)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(QLabel(tr("choose_site")))
+        top.addWidget(chooser, 1)
+        switch = QPushButton("▾")
+        switch.setFixedSize(32, 32)
+        switch.setObjectName("lang")
+        switch.setToolTip(tr("choose_site"))
+        switch.clicked.connect(chooser.showPopup)
+        top.addWidget(switch)
+        forget = QPushButton(tr("forget"))
+        forget.setObjectName("secondary")
+        top.addWidget(forget)
+        layout.addLayout(top)
+        tabs = QTabWidget()
+        tabs.setStyleSheet("QTabWidget::pane{border:0;} QTabBar::tab{background:#2E2820;"
+                           "color:#A89C8B;padding:10px 18px;margin-right:4px;}"
+                           "QTabBar::tab:selected{color:#57B89A;border-bottom:2px solid #57B89A;}")
+        layout.addWidget(tabs)
+        note = QLabel(tr("snap_note" if servers else "history_hint"))
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#A89C8B;")
+        layout.addWidget(note)
+
+        def reload_site():
+            site = chooser.currentData()
+            show_speed = tabs.currentIndex() == 1
+            while tabs.count():
+                widget = tabs.widget(0)
+                tabs.removeTab(0)
+                widget.deleteLater()
+            if site:
+                info = records[site]
+                widget = (self._peer_table(info["peers"]) if info["peers"] else
+                          QLabel(tr("empty_devices"), alignment=Qt.AlignCenter))
+                tabs.addTab(widget, tr("devices"))
+            try:
+                samples = self.history.samples(site)
+            except (sqlite3.Error, ValueError) as exc:
+                QMessageBox.warning(dialog, tr("storage_error"), str(exc))
+                samples = []
+            forget.setEnabled(bool(site or samples))
+            tabs.addTab(self._sample_table(samples, bool(site)), tr("speed_history"))
+            if show_speed:
+                tabs.setCurrentIndex(tabs.count() - 1)
+
+        def remove_record():
+            site = chooser.currentData()
+            if QMessageBox.question(dialog, tr("forget"), tr("forget_q")) != QMessageBox.Yes:
+                return
+            try:
+                self.history.forget(site)
+            except sqlite3.Error as exc:
+                QMessageBox.warning(dialog, tr("storage_error"), str(exc))
+                return
+            if site:
+                chooser.removeItem(chooser.currentIndex())
+            else:
+                reload_site()
+
+        chooser.setCurrentIndex(max(0, chooser.findData(selected)) if selected is not None
+                                else min(1, chooser.count() - 1))
+        chooser.currentIndexChanged.connect(reload_site)
+        forget.clicked.connect(remove_record)
+        reload_site()
+        if speeds:
+            tabs.setCurrentIndex(tabs.count() - 1)
         dialog.exec()
         dialog.deleteLater()
 
-    def _speed(self):
-        if QMessageBox.question(self, tr("speed"), tr("speed_prompt")) != QMessageBox.Yes:
+    def _sample_table(self, samples, include_server):
+        if not samples:
+            return QLabel(tr("no_samples"), alignment=Qt.AlignCenter)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 10, 0, 0)
+        keys = ["time", "route", "client_mbps", "first_ms"]
+        if include_server:
+            keys += ["vps_exit", "vps_mbps", "first_ms"]
+        table = QTableWidget(len(samples), len(keys))
+        table.setHorizontalHeaderLabels([tr(k) for k in keys])
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        table.verticalHeader().hide()
+        table.verticalHeader().setDefaultSectionSize(39)
+        table.setShowGrid(False)
+        table.setAlternatingRowColors(True)
+        table.setStyleSheet("QTableWidget{border:1px solid #433B30;} QTableWidget::item{padding:6px;}"
+                            "QHeaderView::section{background:#393227;color:#F2ECE0;padding:7px;border:0;}")
+        for i, (stamp, data) in enumerate(samples):
+            values = [stamp[:19].replace("T", " ")]
+            for sample in data:
+                if sample:
+                    values.extend((sample["ip"] or "—", str(sample["mbps"]), f"{sample['first_ms']} ms"))
+                else:
+                    values.extend(("—", "—", "—"))
+            for j, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if j in (2, 5):
+                    item.setForeground(QColor(THEME["teal"]))
+                table.setItem(i, j, item)
+        table.resizeColumnsToContents()
+        table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(table)
+        desc = QLabel(tr("speed_detail"))
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+        return page
+
+    def _devices(self):
+        self._history(self._site())
+
+    def _speed(self, local_only=False):
+        prompt = tr("local_prompt" if local_only else "speed_prompt")
+        if QMessageBox.question(self, tr("speed"), prompt) != QMessageBox.Yes:
             return
-        self.status_label.setText(tr("speed_running"))
+        self.status_label.setText(tr("running_local" if local_only else "speed_running"))
         self._set_buttons_enabled(False)
-        self._worker = QueryWorker(self._gather_config(True), self, measure)
+        self._sample_site = "" if local_only else self._site()
+        config = None if local_only else self._gather_config(True)
+        self._worker = QueryWorker(config, self, measure)
         self._worker.result.connect(self._speed_finished)
         self._worker.finished.connect(self._worker.deleteLater)
         self._worker.start()
 
     def _speed_finished(self, result, error):
         self._set_buttons_enabled(True)
-        self.status_label.setText(tr("connect_note"))
+        self.status_label.setText(tr("speed_done"))
         if error:
             QMessageBox.warning(self, tr("speed"), error)
             return
-        lines = []
+        site = self._sample_site
+        lines = [site] if site else []
         for key, (value, detail) in zip(("local_speed", "remote_speed"), result):
-            sample = f"{value} Mbps" if value is not None else f"{tr('failed_sample')} ({detail})"
-            lines.append(f"{tr(key)}   {sample}")
-        local, remote = (v for v, _ in result)
-        if self.previous:
-            lines.append(f"\n{tr('previous')}   {self.previous}")
-        if local and remote:
-            self.previous = f"{local} / {remote} Mbps"
-            if max(local, remote) > min(local, remote) * 1.35:
-                lines.append("\n" + tr("slow_path" if local < remote else "slow_vps"))
-        lines.append("\n" + tr("compare"))
-        QMessageBox.information(self, tr("speed"), "\n".join(lines))
+            if value:
+                route = " · ".join(x for x in (value["ip"], value["colo"]) if x) or "—"
+                sample = (f"{value['mbps']} Mbps   ·   {tr('first_ms')} {value['first_ms']} ms"
+                          f"\n{tr('route')}   {route}")
+            else:
+                sample = f"{tr('failed_sample')} ({detail})"
+            lines.append(f"{tr(key)}\n{sample}")
+        if site:
+            local, remote = [v for v, _ in result]
+            if local and remote:
+                if local["ip"] and remote["ip"]:
+                    lines.append(tr("same_exit" if local["ip"] == remote["ip"] else "diff_exit"))
+                a, b = local["mbps"], remote["mbps"]
+                if max(a, b) > min(a, b) * 1.35:
+                    lines.append(tr("slow_path" if a < b else "slow_vps"))
+        try:
+            previous = self.history.samples(site)
+            if previous:
+                stamp, data = previous[0]
+                prior = " / ".join(f"{d['mbps']} Mbps" if d else "—" for d in data)
+                lines.append(f"{tr('previous')}   {stamp[:16].replace('T', ' ')}   {prior}")
+            if any(value for value, _ in result):
+                if site:
+                    self._remember()
+                self.history.add_sample(site, result)
+        except (ValueError, sqlite3.Error):
+            lines.append(tr("storage_error"))
+        lines.append(tr("compare"))
+        box = QMessageBox(self)
+        box.setTextFormat(Qt.PlainText)
+        box.setWindowTitle(tr("speed"))
+        box.setText("\n\n".join(lines))
+        box.setStandardButtons(QMessageBox.Ok)
+        show_history = box.addButton(tr("speed_history"), QMessageBox.ActionRole)
+        box.exec()
+        if box.clickedButton() == show_history:
+            self._history(site, True)
 
     def _navigate(self, index: int):
         if self.stack.is_animating():
@@ -1434,6 +1625,8 @@ class MainWindow(QMainWindow):
         self.subtitle_label.setText(tr("app_subtitle"))
         self.stepper.set_labels([tr("step_connect"), tr("step_configure"), tr("step_deploy")])
 
+        self.history_btn.setText(tr("history"))
+        self.local_test.setText(tr("this_device"))
         self.conn_section_title.setText(tr("vps_connection").upper())
         self.host_label.setText(tr("host_ip"))
         self.host_input.setPlaceholderText(tr("placeholder_host"))
@@ -1506,7 +1699,7 @@ class MainWindow(QMainWindow):
         self.busy = not enabled
         self.stepper.setEnabled(enabled)
         for w in (
-            self.auto, self.refresh_btn, self.settings_btn, self.speed_btn, self.out_browse_btn,
+            self.history_btn, self.local_test, self.auto, self.refresh_btn, self.settings_btn, self.speed_btn, self.out_browse_btn,
             self.devices_btn, self.connect_btn, self.deploy_btn, self.host_input, self.port_input,
             self.username_input, self.auth_combo, self.password_input,
             self.key_input, self.key_browse_btn, self.wg_port_input,
@@ -1552,13 +1745,13 @@ class MainWindow(QMainWindow):
             self.output_path_input.setText(path)
 
     def _update_output_path(self, name: str):
-        desktop = os.path.join(os.path.expanduser("~"), "Desktop")
-        self.output_path_input.setText(os.path.join(desktop, f"{name or 'client'}-wireguard.conf"))
+        path = default_output(self.host_input.text().strip(), int(self.port_input.text() or "22"), name.strip())
+        self.output_path_input.setText(str(path))
+        self.output_path_input.setToolTip(str(path))
 
     def _invalidate(self):
         self.connected = False
         self.host_key = None
-        self.previous = ""
         self.stepper.set_max_enabled(self.STEP_CONNECT)
         self._set_ssh_state(self.SSH_UNTESTED)
         self._preview()
@@ -1598,6 +1791,7 @@ class MainWindow(QMainWindow):
             return
         self.host_key = self._worker.config.host_key
         self.info = info
+        self._remember()
         self._log(f"{len(info['peers'])} devices · {info['server'] or tr('first')}")
         if info["existing"] or not self._refreshing:
             addr = info["server"] or "10.8.0.1/24"
@@ -1609,6 +1803,7 @@ class MainWindow(QMainWindow):
         if not self._refreshing:
             self.auto.setChecked(True)
             self.client_name_input.clear()
+            self._update_output_path("")
         self._device_labels()
         self._set_ssh_state(self.SSH_SUCCESS, tr("connect_note"))
         self.status_label.setText(tr("connect_note"))
@@ -1657,6 +1852,7 @@ class MainWindow(QMainWindow):
             self.client_name_input.clear()
             self.auto.setChecked(True)
             self._device_labels()
+            self._remember()
             self.open_finder_btn.setEnabled(True)
             _reveal_in_file_manager(output_path)
             self.status_label.setText(tr("status_deploy_ok"))

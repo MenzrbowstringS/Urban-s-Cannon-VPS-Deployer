@@ -63,10 +63,10 @@ app = BUNDLE(
     name="Urbans-Cannon.app",
     icon=os.path.join(_resources, "app_icon.icns"),
     bundle_identifier="com.urbanscannon.wireguard-deployer",
-    version="1.3",
+    version="1.4",
     info_plist={
-        "CFBundleShortVersionString": "1.3",
-        "CFBundleVersion": "1.3",
+        "CFBundleShortVersionString": "1.4",
+        "CFBundleVersion": "1.4",
         "NSHumanReadableCopyright": "Urban's Cannon",
         "NSHighResolutionCapable": True,
     },

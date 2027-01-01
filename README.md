@@ -4,8 +4,8 @@
 
 | 平台 Platform | 下载 Download | 版本 Version |
 |:---:|---|---|
-| Windows | [Urbans-Cannon-1.3-Windows-Setup.exe](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.3-win/Urbans-Cannon-1.3-Windows-Setup.exe) | v1.3 |
-| macOS | [Urbans-Cannon-1.3.dmg](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.3-mac/Urbans-Cannon-1.3.dmg) | v1.3 |
+| Windows | [Urbans-Cannon-1.4-Windows-Setup.exe](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.4-win/Urbans-Cannon-1.4-Windows-Setup.exe) | v1.4 |
+| macOS | [Urbans-Cannon-1.4.dmg](https://github.com/MenzrbowstringS/Urban-s-Cannon-VPS-Deployer/releases/download/v1.4-mac/Urbans-Cannon-1.4.dmg) | v1.4 |
 
 ---
 
@@ -13,6 +13,7 @@
 
 | 版本 | 日期 | 更新内容 |
 |---|---|---|
+| v1.4 | 2027-01-01 | 按服务器分组的设备快照和配置目录，独立本机测速，双端出口 IP、首字节时间、下载速度与历史对比。 |
 | v1.3 | 2027-01-01 | 设备列表与最近握手，自动查找空闲 IP，重名与路由冲突检查，转发检测，可选测速及 MTU。 |
 | v1.2 | 2026-06-05 | 新增多设备支持：再次部署时自动复用服务器密钥、自动递增客户端 IP、使用 `wg set` 热添加 Peer 不中断已有连接。修复 Windows 桌面图标模糊（缺少中间尺寸）。修复 macOS 构建脚本覆盖自定义图标的问题。 |
 | v1.1 | 2026-06-05 | 统一版本号，macOS 支持多设备部署。 |
@@ -20,6 +21,7 @@
 
 | Version | Date | Changes |
 |---|---|---|
+| v1.4 | 2027-01-01 | Per-server inventory and output folders, local-only speed tests, exit IPs, time to first byte and measurement history. |
 | v1.3 | 2027-01-01 | Search devices, find unused addresses, check conflicts and forwarding, compare speeds and select an optional MTU. |
 | v1.2 | 2026-06-05 | Multi-device support: reuses server keys on subsequent deploys, auto-increments client IP, hot-adds peers via `wg set` without disrupting existing connections. Fixed blurry Windows desktop icon. Fixed macOS build script overwriting custom icon. |
 | v1.1 | 2026-06-05 | Unified version numbers, macOS multi-device support. |
@@ -30,6 +32,12 @@
 ## 中文
 
 一款 macOS / Windows 桌面应用，帮你自动在 Ubuntu 或 Debian VPS 上部署私人VPN 服务器——无需任何命令行知识。
+
+### 区分服务器和线路
+
+在首页点「服务器记录」，从顶部菜单切换服务器。首次连接时开始记录，按主机地址和 SSH 端口区分。使用域名时按输入的域名归档。如果同一地址更换了主机，可先移除原来的本机记录。每个地址保留最新设备快照及最近 30 次测速，存放于本机应用数据目录，不含 SSH 密码或密钥。移除记录不会撤销设备，也不会删除配置文件。
+
+首页「本机测速」无需登录。连接后「测速」分别显示本机与 VPS 的 Cloudflare 出口 IP、下载 Mbps、首字节耗时。先后在 VPN 开关两种状态下测试可比较线路。出口地址由单独的 HTTPS 请求测得，分流规则可能影响结果。
 
 ### 添加手机或其他设备
 
@@ -44,7 +52,7 @@
 - 通过 SSH 连接你的 VPS（支持密码或私钥）
 - 在 VPS 上安装并配置 WireGuard VPN 服务器
 - 启用 IPv4 转发并配置 NAT 伪装
-- 在桌面上生成 WireGuard 客户端 `.conf` 文件
+- 按服务器在桌面 Urban-Cannon 文件夹生成 WireGuard 客户端 `.conf` 文件
 - `.conf` 文件可直接导入官方 WireGuard 应用
 
 ### 本软件不做的事
@@ -110,7 +118,7 @@ chmod +x create_dmg.sh
 ./create_dmg.sh
 ```
 
-`.dmg` 文件在 `dist/Urbans-Cannon-1.3.dmg`
+`.dmg` 文件在 `dist/Urbans-Cannon-1.4.dmg`
 
 ### 打包 Windows 版本
 
@@ -131,7 +139,7 @@ build_windows.bat
 iscc installer.iss
 ```
 
-安装包在 `dist\Urbans-Cannon-1.3-Windows-Setup.exe`。
+安装包在 `dist\Urbans-Cannon-1.4-Windows-Setup.exe`。
 
 **GitHub Actions（推荐）：** 推送匹配 `v*-win` 的 tag（如 `v1.0-win`），GitHub Actions 会自动构建并将安装包发布为 Release。
 
@@ -142,7 +150,7 @@ iscc installer.iss
 3. **点击「连接」** — 先测试 SSH 连接，不会修改任何东西。
 4. **填写设备名称**，默认自动选择空闲地址。
 5. **点击「部署 VPN」或「添加设备」** — 自动连接 VPS、安装 WireGuard、配置服务器、在桌面生成客户端配置。
-6. **找到配置文件** — 保存在桌面，文件名为 `<客户端名称>-wireguard.conf`。
+6. **找到配置文件** — 默认保存在桌面 `Urban-Cannon/<服务器>_<SSH端口>/`，文件名为 `<客户端名称>-wireguard.conf`。
 7. **导入 WireGuard** — 打开 WireGuard 应用 → 点击「从文件导入隧道…」→ 选择 `.conf` 文件 → 点击「激活」。
 8. **完成！** 你现在已通过私人 VPN 上网。
 
@@ -189,6 +197,12 @@ journalctl -u wg-quick@wg0 -n 50 --no-pager   # 查看日志
 
 A macOS / Windows desktop application that helps you automatically configure a personal VPN server on your Ubuntu or Debian VPS — no command-line knowledge required.
 
+### Compare servers and routes
+
+Open **VPS history** to switch hosts. Local storage keeps the latest snapshot and 30 measurements per entered host and SSH port, excluding keys and passwords. Hostnames are indexed by name. Forget an old snapshot when reusing an address for a replacement server. Forgetting a record leaves VPN devices and files intact.
+
+**Local speed** works before login. After login, **Speed test** compares both systems and records exit IP, Mbps and time to first byte. Exit IP is sampled through a separate Cloudflare request and may depend on routing rules.
+
 ### Add another device
 
 Connect, open **Devices** and search by name or IP. **Refresh** reloads the snapshot. The last handshake is a timestamp, not continuous presence. Legacy peers without a name comment appear as unnamed. Enter a unique name, keep **Auto** enabled and click **Add device**. Offline peers and routed IPv4 ranges stay reserved. The server rechecks under a lock. Existing config files are preserved. Refresh after interrupted deployments.
@@ -200,7 +214,7 @@ Adding a device checks IPv4 forwarding and restores it at runtime when disabled.
 - Connects to your VPS via SSH (password or private key)
 - Installs and configures WireGuard VPN server on the VPS
 - Enables IPv4 forwarding and configures NAT masquerading
-- Generates a WireGuard client `.conf` file on your Desktop
+- Generates a WireGuard client `.conf` file in a server-specific folder under Desktop/Urban-Cannon
 - The `.conf` file is ready to import into the official WireGuard app
 
 ### What This Software Does NOT Do
@@ -266,7 +280,7 @@ chmod +x create_dmg.sh
 ./create_dmg.sh
 ```
 
-The `.dmg` will be at `dist/Urbans-Cannon-1.3.dmg`
+The `.dmg` will be at `dist/Urbans-Cannon-1.4.dmg`
 
 ### Building for Windows
 
@@ -287,7 +301,7 @@ The `.exe` will be at `dist\Urban's Cannon\Urban's Cannon.exe`.
 iscc installer.iss
 ```
 
-The installer will be at `dist\Urbans-Cannon-1.3-Windows-Setup.exe`.
+The installer will be at `dist\Urbans-Cannon-1.4-Windows-Setup.exe`.
 
 **GitHub Actions (recommended):** Push a tag matching `v*-win` (e.g., `v1.0-win`) to trigger an automated build on GitHub Actions. The installer will be uploaded as a release asset.
 
@@ -298,7 +312,7 @@ The installer will be at `dist\Urbans-Cannon-1.3-Windows-Setup.exe`.
 3. **Click "Connect"** — Tests the SSH connection before making any changes.
 4. **Enter a unique device name** and leave automatic IP selection enabled.
 5. **Click "Deploy VPN" or "Add device"** — Automatically connects to your VPS, installs WireGuard, configures the server, and generates your client config on the Desktop.
-6. **Find the `.conf` file** — Saved to your Desktop as `<client-name>-wireguard.conf`.
+6. **Find the `.conf` file** — Saved under `Desktop/Urban-Cannon/<host>_<ssh-port>/` as `<client-name>-wireguard.conf`.
 7. **Import into WireGuard app** — Open WireGuard → "Import tunnel(s) from file..." → Select `.conf` → "Activate".
 8. **Done!** You're now connected through your private VPN.
 

@@ -18,6 +18,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 import server_agent
+from history import default_output
 from typing import Callable, Optional
 
 import paramiko
@@ -172,7 +173,7 @@ def measure(config):
 
     # Sequential samples avoid competing for the same VPS when the VPN is active.
     values = []
-    for job in (server_agent.download_speed, remote):
+    for job in ([server_agent.download_speed, remote] if config else [server_agent.download_speed]):
         try:
             values.append((job(), ""))
         except Exception as exc:
@@ -181,8 +182,10 @@ def measure(config):
 
 
 def _reserve_output(config):
-    path = (Path(config.output_path).expanduser() if config.output_path else
-            Path.home() / "Desktop" / f"{config.client_name}-wireguard.conf")
+    default = default_output(config.host, config.ssh_port, config.client_name)
+    path = Path(config.output_path).expanduser() if config.output_path else default
+    if path == default:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     for index in range(10000):
         candidate = path if not index else path.with_name(f"{path.stem}-{index}{path.suffix}")
         try:
